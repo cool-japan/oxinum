@@ -11,7 +11,7 @@ This crate carries no arithmetic logic of its own. It is a thin, dependency-ligh
 
 ```toml
 [dependencies]
-oxinum-core = "0.1.0"
+oxinum-core = "0.1.3"
 
 # With serde derives for the error/rounding types:
 oxinum-core = { version = "0.1.0", features = ["serde"] }

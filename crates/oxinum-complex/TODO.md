@@ -1,7 +1,7 @@
 # oxinum-complex TODO
 
 ## Status
-Complex-number layer of OxiNum, delivered for the 0.1.0 release. Provides `CBig` (decimal-backed complex, each part a `DBig` from `oxinum-float`) and a ground-up native binary `native::BigComplex` (built on `oxinum_float::native::BigFloat`). Both carry full algebra (`Add`/`Sub`/`Mul`/`Div`/`Neg` + `*Assign`, conjugate, squared magnitude), the transcendental set (`abs`, `arg`, `exp`, `ln`, `sqrt`, `pow`) and the complex trigonometric / hyperbolic family (`sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`) at configurable precision, plus `serde` and `num-traits` (`Zero`/`One`) integration. Principal branches follow IEEE-754 / `num-complex` conventions (`sqrt(-1) = +i`, `ln` imaginary part in `(−π, π]`, `0^0 = 1`). Pure Rust, `#![forbid(unsafe_code)]`, GMP/MPFR-free. ~173 tests (unit + integration + proptest).
+Complex-number layer of OxiNum. Provides `CBig` (decimal-backed complex, each part a `DBig` from `oxinum-float`) and a ground-up native binary `native::BigComplex` (built on `oxinum_float::native::BigFloat`). Both carry full algebra (`Add`/`Sub`/`Mul`/`Div`/`Neg` + `*Assign`, conjugate, squared magnitude), the transcendental set (`abs`, `arg`, `exp`, `ln`, `sqrt`, `pow`) and the complex trigonometric / hyperbolic family (`sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`) at configurable precision, plus `serde` and `num-traits` (`Zero`/`One`) integration, and `asin`/`acos`/`atan`/`asinh`/`acosh`/`atanh` (inverse trig/hyperbolic). Principal branches follow IEEE-754 / `num-complex` conventions. Pure Rust, `#![forbid(unsafe_code)]`, GMP/MPFR-free. 304 tests (v0.1.3).
 
 ## Decimal `CBig` (delivered)
 - [x] `CBig` type: `(re, im)` pair of `DBig`; `new`/`from_parts`/`from_real`/`from_imag`/`zero`/`one`/`i`/`from_f64`

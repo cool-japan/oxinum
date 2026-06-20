@@ -18,10 +18,10 @@ Two coexisting type families are exposed, with **disjoint namespaces** so neithe
 
 ```toml
 [dependencies]
-oxinum = "0.1.0"
+oxinum = "0.1.3"
 
 # With dashu literal macros:
-oxinum = { version = "0.1.0", features = ["macros"] }
+oxinum = { version = "0.1.3", features = ["macros"] }
 ```
 
 ## Quick Start

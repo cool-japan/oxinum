@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Exact rational numbers for OxiNum (RBig via dashu-ratio)"
+documentation = "https://docs.rs/oxinum-rational"
+readme = "README.md"
 categories = ["mathematics", "algorithms"]
 keywords = ["bignum", "rational", "fraction", "cooljapan", "oxinum"]
 

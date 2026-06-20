@@ -1,7 +1,7 @@
 # oxinum-int TODO
 
 ## Status
-Enriched facade over `dashu-int`. Provides `BigInt`/`BigUint` aliases (`IBig`/`UBig`), the `Gcd`/`ExtendedGcd` traits, radix conversion helpers, and a number-theory module: factorial (balanced product tree), Fibonacci (fast doubling), Lucas numbers, binomial coefficients, extended GCD, modular exponentiation, Miller-Rabin primality, and next_prime. ~290 SLOC production code, 41 tests. Arithmetic is delegated to dashu (native limb math is future work -- see Phase notes in root TODO.md).
+Full native Pure-Rust big-integer implementation over `Vec<u64>` limbs. Provides `BigInt`/`BigUint` aliases (`IBig`/`UBig`) as dashu re-exports, plus a complete ground-up `native::BigUint`/`BigInt` with schoolbook/Karatsuba/Toom-Cook-3/Knuth-D, binary GCD + Lehmer GCD, Newton integer sqrt/nth-root, BPSW primality (Miller-Rabin + Jacobi + strong Lucas), Montgomery multiplication, SIMD-accelerated bitwise ops (nightly `simd` feature), sieve, radix I/O (2–36). 515 tests (v0.1.3).
 
 ## Number-theory functions (wrapper-level, delivered)
 - [x] factorial(n) via balanced product tree (validated against 100! = 158 digits)

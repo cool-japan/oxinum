@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Arbitrary-precision integers for OxiNum (UBig/IBig via dashu-int)"
+documentation = "https://docs.rs/oxinum-int"
+readme = "README.md"
 categories = ["mathematics", "algorithms"]
 keywords = ["bignum", "arbitrary-precision", "integer", "cooljapan", "oxinum"]
 

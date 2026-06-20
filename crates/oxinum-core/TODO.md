@@ -1,7 +1,7 @@
 # oxinum-core TODO
 
 ## Status
-Foundation layer: `OxiNumError` enum (Parse/Precision/DivByZero/Overflow/InvalidRadix, `#[non_exhaustive]`), `OxiNumResult<T>` alias, dashu-independent `RoundingMode` enum, numeric trait hierarchy (`OxiNum`/`OxiSigned`/`OxiUnsigned`), conversion traits (`FromRadix`/`ToRadix`), and `Pow`/`Roots`/`ModularArithmetic`/`Primality` trait definitions. ~290 SLOC production code, 13 tests.
+Foundation layer: `OxiNumError` enum (Parse/Precision/DivByZero/Overflow/InvalidRadix, `#[non_exhaustive]`), `OxiNumResult<T>` alias, dashu-independent `RoundingMode` enum, numeric trait hierarchy (`OxiNum`/`OxiSigned`/`OxiUnsigned`), conversion traits (`FromRadix`/`ToRadix`), and `Pow`/`Roots`/`ModularArithmetic`/`Primality` trait definitions. ~290 SLOC production code, 39 tests (v0.1.3).
 
 ## Core Implementation
 - [x] Add `Overflow` error variant for arithmetic overflow detection

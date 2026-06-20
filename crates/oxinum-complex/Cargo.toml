@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Arbitrary-precision complex numbers for OxiNum (CBig over DBig; Pure Rust, GMP/MPFR-free)"
+documentation = "https://docs.rs/oxinum-complex"
+readme = "README.md"
 categories = ["mathematics", "algorithms"]
 keywords = ["bignum", "complex", "arbitrary-precision", "cooljapan", "oxinum"]
 

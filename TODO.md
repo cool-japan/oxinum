@@ -1,8 +1,8 @@
 # OxiNum Project TODO
 
-## Status — v0.1.2 released 2026-06-10
+## Status — v0.1.3 work in progress
 
-Full native Pure-Rust implementation delivered (~21 000 lines Rust, zero warnings, FFI-audit clean). OxiNum provides: native BigUint/BigInt (schoolbook/Karatsuba/Toom-3/Knuth-D/BPSW), native BigFloat (sqrt/exp/ln/trig/constants via binary-splitting), native BigRational (continued fractions, best-approximation), arbitrary-precision complex (`oxinum-complex`: `CBig` over `DBig` and native `BigComplex` over `BigFloat`), and a unified facade with prelude/constants/convert/parse. The `dashu-*` crate family remains the production backend; native types coexist and are fully validated against dashu via cross-validation.
+Full native Pure-Rust implementation delivered (~30 000 lines Rust, 1749 tests, zero warnings, FFI-audit clean). OxiNum provides: native BigUint/BigInt (schoolbook/Karatsuba/Toom-3/Knuth-D/BPSW), native BigFloat (sqrt/exp/ln/trig/constants via binary-splitting), native BigRational (continued fractions, best-approximation), arbitrary-precision complex (`oxinum-complex`: `CBig` over `DBig` and native `BigComplex` over `BigFloat`), and a unified facade with prelude/constants/convert/parse. The `dashu-*` crate family remains the production backend; native types coexist and are fully validated against dashu via cross-validation.
 
 ### Unreleased
 - [x] **`oxinum-complex` crate delivered** — `CBig` (decimal-backed, `re`/`im` each a `DBig`) plus ground-up `native::BigComplex` (binary, over `native::BigFloat`): construction, arithmetic, `conj`/`norm_sqr`, `abs`/`arg`, `exp`/`ln`/`sqrt`/`pow`, complex `sin`/`cos`/`tan`/`sinh`/`cosh`/`tanh`, serde + num-traits. Integrated into the `oxinum` facade as `oxinum::CBig`/`Complex` and `oxinum::native::BigComplex`.

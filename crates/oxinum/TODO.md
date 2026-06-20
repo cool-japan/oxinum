@@ -1,7 +1,7 @@
 # oxinum TODO (facade)
 
 ## Status
-Facade crate re-exporting integer/float/rational types, number-theory and elementary functions, `Context`, rounding modes, and `OxiNumError` from sub-crates (feature-gated behind `pure`). Adds `prelude`, `constants`, `convert`, `parse` modules, top-level type aliases (`Int`/`Natural`/`Float`/`Rational`), and `version()`. ~190 SLOC + submodules, with cross-type and number-theory integration tests.
+Facade crate re-exporting integer/float/rational/complex types, number-theory and elementary functions, `Context`, rounding modes, and `OxiNumError` from sub-crates (feature-gated behind `pure`). Adds `prelude`, `constants`, `convert`, `parse` modules, top-level type aliases (`Int`/`Natural`/`Float`/`Rational`/`CBig`), `native::*` namespace exposing all four native types, and `version()`. 78 tests (v0.1.3), with cross-type and number-theory integration tests.
 
 ## Core Implementation
 - [x] Re-export native BigInt/BigUint/BigFloat/BigRational once oxinum-int/float/rational implement them natively (50 SLOC) (planned 2026-05-28)
@@ -21,7 +21,7 @@ Facade crate re-exporting integer/float/rational types, number-theory and elemen
 - [x] Remove `pure` feature gate once all sub-crates have native implementations (facade should work without feature flags)
 - [x] Add top-level type aliases: `Int`, `Natural`, `Float`, `Rational`
 - [x] Add `oxinum::version()` returning crate version string
-- [x] Ensure all doc examples compile and run (41 doc tests pass)
+- [x] Ensure all doc examples compile and run (40 doc tests pass workspace-wide)
 
 ## Testing
 - [x] Integration tests exercising number theory and cross-type conversions

@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Core traits and error types for OxiNum"
+documentation = "https://docs.rs/oxinum-core"
+readme = "README.md"
 categories = ["mathematics", "algorithms"]
 keywords = ["bignum", "arbitrary-precision", "pure-rust", "cooljapan", "oxinum"]
 

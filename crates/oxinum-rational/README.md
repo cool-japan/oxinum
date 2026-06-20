@@ -11,10 +11,10 @@ A ground-up, **Pure Rust** native rational lives in the [`native`](#native-modul
 
 ```toml
 [dependencies]
-oxinum-rational = "0.1.0"
+oxinum-rational = "0.1.3"
 
 # Optional capabilities:
-oxinum-rational = { version = "0.1.0", features = ["serde", "num-traits"] }
+oxinum-rational = { version = "0.1.3", features = ["serde", "num-traits"] }
 ```
 
 ## Quick Start

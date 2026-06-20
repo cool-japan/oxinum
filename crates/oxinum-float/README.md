@@ -13,10 +13,10 @@ A parallel ground-up, **Pure Rust** binary-base float lives in the [`native`](#n
 
 ```toml
 [dependencies]
-oxinum-float = "0.1.0"
+oxinum-float = "0.1.3"
 
 # Optional capabilities:
-oxinum-float = { version = "0.1.0", features = ["serde", "num-traits"] }
+oxinum-float = { version = "0.1.3", features = ["serde", "num-traits"] }
 ```
 
 ## Quick Start

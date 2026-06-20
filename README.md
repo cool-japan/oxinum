@@ -9,7 +9,7 @@ OxiNum replaces `rug` / GMP / MPFR with a 100 % Pure Rust, Apache-2.0
 licensed implementation built on top of the [`dashu`](https://crates.io/crates/dashu)
 family of crates, augmented with a fully native Pure-Rust arithmetic core.
 
-**Version 0.1.2 — Released 2026-06-10**
+**Version 0.1.3 — work in progress**
 
 ---
 
@@ -41,7 +41,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-oxinum = "0.1.2"
+oxinum = "0.1.3"
 ```
 
 ### Integer arithmetic
@@ -173,7 +173,7 @@ assert_eq!(z.norm_sqr().to_f64(), 25.0); // |3 + 4i|^2 = 25
 
 ---
 
-## Implementation status (v0.1.2)
+## Implementation status (v0.1.3)
 
 ### oxinum-core
 - [x] `OxiNumTrait`, `OxiSigned`, `OxiNumError` / `OxiNumResult`
@@ -235,7 +235,7 @@ assert_eq!(z.norm_sqr().to_f64(), 25.0); // |3 + 4i|^2 = 25
 - [x] Examples: `high_precision_pi`, `exact_rational_linear_solve`
 
 ### Quality
-- [x] 1749 tests across the workspace, 0 failed, 0 skipped (v0.1.2: prop_asin/prop_atanh timeout fixed)
+- [x] 1749 tests across the workspace, 0 failed, 0 skipped (v0.1.3: fixed `prop_gcd_lehmer_matches_dashu` / `prop_gcd_lehmer_matches_binary` to use non-zero inputs; v0.1.2: `prop_asin`/`prop_atanh` timeout fixed)
 - [x] Zero clippy warnings (`-D warnings`, all-targets, all-features)
 - [x] Zero rustdoc warnings
 - [x] `cargo fmt` clean
@@ -243,7 +243,7 @@ assert_eq!(z.norm_sqr().to_f64(), 25.0); // |3 + 4i|^2 = 25
 - [x] `Dockerfile.ffi-audit` + `scripts/ffi-audit.sh` — FFI-free verification
 - [x] Criterion benchmark harnesses for mul/div/factorial/primality/transcendentals/complex
 - [x] Property-based tests with proptest across all arithmetic laws
-- [x] ~24 000 lines of Rust (137 source files)
+- [x] ~30 000 lines of Rust (155 source files)
 
 ---
 

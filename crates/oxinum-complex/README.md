@@ -13,10 +13,10 @@ A parallel ground-up, **Pure Rust** binary-base complex lives in the [`native`](
 
 ```toml
 [dependencies]
-oxinum-complex = "0.1.0"
+oxinum-complex = "0.1.3"
 
 # Optional capabilities:
-oxinum-complex = { version = "0.1.0", features = ["serde", "num-traits"] }
+oxinum-complex = { version = "0.1.3", features = ["serde", "num-traits"] }
 ```
 
 ## Quick Start

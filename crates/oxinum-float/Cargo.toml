@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Arbitrary-precision floats for OxiNum (FBig/DBig via dashu-float)"
+documentation = "https://docs.rs/oxinum-float"
+readme = "README.md"
 categories = ["mathematics", "algorithms"]
 keywords = ["bignum", "arbitrary-precision", "float", "cooljapan", "oxinum"]
 

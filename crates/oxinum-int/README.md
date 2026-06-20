@@ -11,10 +11,10 @@ In addition to the `dashu`-backed aliases, the crate ships a ground-up, **Pure R
 
 ```toml
 [dependencies]
-oxinum-int = "0.1.0"
+oxinum-int = "0.1.3"
 
 # Optional capabilities:
-oxinum-int = { version = "0.1.0", features = ["serde", "num-traits", "rand"] }
+oxinum-int = { version = "0.1.3", features = ["serde", "num-traits", "rand"] }
 ```
 
 ## Quick Start

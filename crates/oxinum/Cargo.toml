@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "OxiNum — Pure-Rust arbitrary-precision math (GMP/MPFR-free via dashu)"
+documentation = "https://docs.rs/oxinum"
+readme = "README.md"
 categories = ["mathematics", "algorithms"]
 keywords = ["bignum", "arbitrary-precision", "pure-rust", "cooljapan", "oxinum"]
 

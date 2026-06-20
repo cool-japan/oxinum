@@ -1,7 +1,7 @@
 # oxinum-float TODO
 
 ## Status
-Enriched facade over `dashu-float`. Re-exports `FBig`/`DBig`/`Context` and rounding modes, plus convenience functions: elementary math (exp, ln, sqrt, pow) and trigonometric / hyperbolic functions (sin, cos, tan, atan, atan2, sinh, cosh, tanh) computed at configurable precision, and high-precision constants (pi, e, ln2 to 200 digits). All functions take an explicit `precision` argument and run internal arithmetic at guard precision via `with_precision` to avoid accuracy loss. ~530 SLOC production code, 42 tests. Native limb-level float is future work (see root TODO.md).
+Full native Pure-Rust arbitrary-precision float layer. Re-exports `FBig`/`DBig`/`Context` from dashu-float plus a complete ground-up `native::BigFloat` (binary-base, explicit precision, post-op rounding) with `sqrt`, `exp`, `ln`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, high-precision constants (π, e, ln 2 via binary splitting/AGM), special functions module (Gamma/Lanczos, erf/erfc, Bessel J0, Euler–Mascheroni, Catalan), `MpFloat`/`MpComplex` adapters, and binary-splitting transcendentals at >512-bit precision. 556 tests (v0.1.3).
 
 ## Wrapper-level functions (delivered)
 - [x] exp(x, precision) -- via dashu binary FBig (validated exp(1) = 2.71828...)

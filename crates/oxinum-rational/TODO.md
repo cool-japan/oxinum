@@ -1,7 +1,7 @@
 # oxinum-rational TODO
 
 ## Status
-Enriched facade over `dashu-ratio`. Re-exports `RBig`/`Relaxed` (with `BigRational` alias) plus an operations module: continued fraction expansion and reconstruction, best rational approximation (convergent-based), decimal string conversion, mediant, mixed-number decomposition, floor/ceil/round/truncate, abs/signum/reciprocal, and integer power (incl. negative exponents). ~360 SLOC production code, 44 tests. Automatic simplification and core arithmetic are provided by dashu (native is future work).
+Full native Pure-Rust exact-rational layer. Re-exports `RBig`/`Relaxed` from dashu-ratio plus a ground-up `native::BigRational` (automatic GCD reduction, canonical sign/zero, built on `oxinum-int` native), with continued-fraction expansion and reconstruction, convergents, semiconvergent best-rational-approximation, Stern–Brocot tree, Farey-sequence generation, mediants, decimal-string rendering, floor/ceil/round/truncate, abs/signum/reciprocal, integer power (incl. negative exponents), and cross-domain conversions (`BigFloat` ↔ `BigRational` ↔ `BigInt`). 257 tests (v0.1.3).
 
 ## Operations (wrapper-level, delivered)
 - [x] continued_fraction(x) -> Vec<IBig> (validated 355/113 = [3; 7, 16])
