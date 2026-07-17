@@ -62,7 +62,7 @@ pub use mod_arith::{mod_mul, mod_pow};
 pub use montgomery::MontgomeryContext;
 #[cfg(feature = "num-traits")]
 pub use num_traits_impl::{ParseBigIntError, ParseBigUintError};
-pub use ops_int::divrem_int;
+pub use ops_int::{checked_divrem_int, divrem_int};
 pub use primality::is_probably_prime;
 #[cfg(feature = "rand")]
 pub use rand_impl::BigUintBits;

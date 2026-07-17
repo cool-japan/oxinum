@@ -70,6 +70,16 @@ pub fn rational_to_float(r: &BigRational, prec: u32, mode: RoundingMode) -> OxiN
 ///
 /// The result is automatically reduced to lowest terms by [`BigRational::from_parts`].
 ///
+/// # Panics
+///
+/// This function never panics for any finite or zero `BigFloat`: the
+/// `exponent < 0` branch always builds `den = 2^(-exponent)`, which is
+/// non-zero by construction, so the internal `BigRational::from_parts` call
+/// can never observe the zero-denominator precondition it enforces. The
+/// `unwrap_or_else` there exists solely to convert that statically-impossible
+/// case into a loud failure (rather than silently misbehaving) if the
+/// invariant is ever broken by a future refactor.
+///
 /// # Examples
 ///
 /// ```

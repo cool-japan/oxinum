@@ -115,3 +115,17 @@ Plan file: `lexical-baking-patterson.md` (this run's approved plan).
 
 ### Item 0 — Prereq: workspace dependency wiring
 Add `proptest = "1"` to `[workspace.dependencies]` and `[dev-dependencies] proptest = { workspace = true }` in oxinum-core, oxinum-int, oxinum-float, oxinum-rational, oxinum. Add `serde = { version = "<latest 1.x>", features = ["derive"], optional = true }` to `[workspace.dependencies]`; oxinum-core gets `serde = { workspace = true, optional = true }` in `[dependencies]` and `[features] serde = ["dep:serde"]`. Run solo first to prevent races on root manifest.
+
+
+---
+
+<!-- production-readiness-backlog 2026-07-16 -->
+## Production-Readiness Backlog — 2026-07-16
+
+_Consolidated from static audit + Opus adversarial bug-hunt (48 verified defects across noffi) + baseline nextest/clippy + design investigation. See `../NOFFI_PRODUCTION_BACKLOG.md` for the full cross-project list and severity/model legend. Not implemented; no commits._
+
+**Confirmed bugs — Opus-verified:**
+- [ ] **A · high** `oxinum-float/src/native/float_div.rs:205` — BigFloat `%`/rem rounds quotient to `prec` sig-bits before trunc → wrong remainder (not in [0,|b|)) whenever |a/b| integer part needs > prec bits. R2/N0
+- [ ] **S · med** `oxinum-float/src/native/float_add.rs:87` — add/sub aligns by left-shifting mantissa the full exponent diff → alloc ∝ 2^(exp_diff) bits → unbounded alloc/abort from a large valid exponent gap. R2/N0
+**Designed / audit:**
+- [ ] **B/med · N1** panic!17 triage → checked_* APIs or documented; parse fuzz. (baseline GREEN, 1612 pass.)

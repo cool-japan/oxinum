@@ -8,7 +8,9 @@
 //!
 //! Following the convention of [`oxinum_int::native::BigInt`]: `Div` and
 //! `Rem` *panic* when the divisor is zero; constructors and `recip` return
-//! [`OxiNumError::DivByZero`].
+//! [`OxiNumError::DivByZero`]. [`checked_div`] and [`checked_rem`] provide
+//! non-panicking `Option`-returning equivalents of `Div`/`Rem` for callers
+//! that cannot guarantee a non-zero divisor ahead of time.
 
 use core::cmp::Ordering;
 use core::hash::{Hash, Hasher};
@@ -100,23 +102,52 @@ fn mul_core(a: &BigRational, b: &BigRational) -> BigRational {
     BigRational { num, den }
 }
 
-/// Core `Div` body: `(a/b) / (c/d) = (a*d) / (b*c)`. Panics if `b` is zero
-/// (zero divisor).
+/// Fallible `Div` body: `(a/b) / (c/d) = (a*d) / (b*c)`. Returns `None` when
+/// `b` is zero instead of panicking.
 ///
 /// We reuse the diagonal pre-reduce of `Mul` by first negating-then-swapping
 /// the second operand on the fly. The resulting denominator must remain
 /// positive: the sign of `c` flows into the numerator instead.
+fn checked_div_core(a: &BigRational, b: &BigRational) -> Option<BigRational> {
+    // `recip` reroutes the sign onto the new numerator, so the
+    // denominator-must-be-positive invariant holds; it also already returns
+    // `Err(DivByZero)` exactly when `b` is zero, so we lean on it instead of
+    // duplicating the zero check.
+    let recip = b.recip().ok()?;
+    Some(mul_core(a, &recip))
+}
+
+/// Divide-with-fallback for `BigRational`, returning `None` on a zero
+/// divisor instead of panicking. Non-panicking counterpart of the `Div`
+/// operator.
+///
+/// # Examples
+///
+/// ```
+/// use oxinum_rational::native::{checked_div, BigRational};
+/// use oxinum_int::native::BigInt;
+/// use oxinum_int::native::BigUint;
+///
+/// assert!(checked_div(&BigRational::from_i64(1), &BigRational::zero()).is_none());
+/// let half = checked_div(&BigRational::from_i64(1), &BigRational::from_i64(2))
+///     .expect("nonzero divisor");
+/// assert_eq!(half.to_string(), "1/2");
+/// ```
+pub fn checked_div(a: &BigRational, b: &BigRational) -> Option<BigRational> {
+    checked_div_core(a, b)
+}
+
+/// Core `Div` body: `(a/b) / (c/d) = (a*d) / (b*c)`.
+///
+/// # Panics
+///
+/// Panics if `b` is zero (zero divisor). Use [`checked_div`] for a
+/// non-panicking variant.
 fn div_core(a: &BigRational, b: &BigRational) -> BigRational {
-    if b.num.is_zero() {
-        panic!("BigRational: division by zero");
+    match checked_div_core(a, b) {
+        Some(r) => r,
+        None => panic!("BigRational: division by zero"),
     }
-    // Build the reciprocal of `b`. `recip` reroutes the sign onto the new
-    // numerator, so the denominator-must-be-positive invariant holds.
-    // Safety: we just rejected the zero case.
-    let recip = b
-        .recip()
-        .expect("recip(non-zero) cannot fail — zero check above");
-    mul_core(a, &recip)
 }
 
 // ---------------------------------------------------------------------------
@@ -192,15 +223,47 @@ impl_assign!(DivAssign, div_assign, div_core);
 // Rem (trait completeness)
 // ---------------------------------------------------------------------------
 
-/// `Rem` for `BigRational`: panics on zero divisor; returns zero otherwise.
+/// Fallible `Rem` body: returns `None` on zero divisor, `Some(zero)`
+/// otherwise (rationals form a field, so `a mod b == 0` whenever `b != 0`).
+fn checked_rem_core(_a: &BigRational, b: &BigRational) -> Option<BigRational> {
+    if b.num.is_zero() {
+        return None;
+    }
+    Some(BigRational::zero())
+}
+
+/// Remainder-with-fallback for `BigRational`, returning `None` on a zero
+/// divisor instead of panicking. Non-panicking counterpart of the `Rem`
+/// operator.
+///
+/// # Examples
+///
+/// ```
+/// use oxinum_rational::native::{checked_rem, BigRational};
+///
+/// assert!(checked_rem(&BigRational::from_i64(7), &BigRational::zero()).is_none());
+/// assert_eq!(
+///     checked_rem(&BigRational::from_i64(7), &BigRational::from_i64(2)),
+///     Some(BigRational::zero())
+/// );
+/// ```
+pub fn checked_rem(a: &BigRational, b: &BigRational) -> Option<BigRational> {
+    checked_rem_core(a, b)
+}
+
+/// `Rem` for `BigRational`.
 ///
 /// Rationals form a field, so `a / b` is exact and `a mod b == 0` whenever
 /// `b != 0`. Provided for trait-bound completeness (e.g. `num_traits::Num`).
-fn rem_core(_a: &BigRational, b: &BigRational) -> BigRational {
-    if b.num.is_zero() {
-        panic!("BigRational: remainder with zero divisor");
+///
+/// # Panics
+///
+/// Panics if `b` is zero. Use [`checked_rem`] for a non-panicking variant.
+fn rem_core(a: &BigRational, b: &BigRational) -> BigRational {
+    match checked_rem_core(a, b) {
+        Some(r) => r,
+        None => panic!("BigRational: remainder with zero divisor"),
     }
-    BigRational::zero()
 }
 
 impl_binop!(Rem, rem, rem_core);

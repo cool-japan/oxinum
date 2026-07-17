@@ -37,8 +37,8 @@ impl BigFloat {
         }
 
         // Step 1: Align to the smaller exponent by shifting the higher-exp
-        // mantissa left by exp_diff.
-        let (common_exp, lhs_mag, rhs_mag) = align_to_common_exp(self, other);
+        // mantissa left by exp_diff (bounded — see `align_to_common_exp`).
+        let (common_exp, lhs_mag, rhs_mag) = align_to_common_exp(self, other, target_prec);
 
         // Step 2: Sign-aware add/sub of magnitudes.
         let (out_sign, out_mag) = match (self.sign, other.sign) {
@@ -77,20 +77,72 @@ impl BigFloat {
     }
 }
 
-/// Align two non-zero `BigFloat`s so they share the smaller of their two
-/// exponents. Returns `(common_exp, lhs_mantissa, rhs_mantissa)` such that
-/// `lhs.value = lhs_mantissa * 2^common_exp` and likewise for `rhs`.
-fn align_to_common_exp(a: &BigFloat, b: &BigFloat) -> (i64, BigUint, BigUint) {
+/// Guard bits kept below the retained precision. When the two operands are so
+/// far apart that the smaller one lands entirely below this guard region it can
+/// no longer affect the result except through the round/sticky decision, so we
+/// fold it into a single sticky bit instead of materializing the full shift.
+const ALIGN_GUARD_BITS: u32 = 2;
+
+/// Align two non-zero `BigFloat`s so they share a common exponent. Returns
+/// `(common_exp, lhs_mantissa, rhs_mantissa)` such that
+/// `lhs.value == lhs_mantissa * 2^common_exp` and likewise for `rhs` — either
+/// exactly, or (for an extreme exponent gap) with the smaller operand collapsed
+/// to a sticky bit that reproduces the correctly-rounded result.
+///
+/// A naive alignment shifts the higher-exponent mantissa left by the full
+/// exponent difference, so the allocation grows linearly with that gap. For a
+/// large but perfectly valid exponent gap that is an unbounded allocation that
+/// aborts the process. Because the sum is rounded to `target_prec` bits, once
+/// the smaller operand sits more than `target_prec + guard` bits below the
+/// larger one it cannot influence any retained bit — only the sticky bit — so
+/// we cap the shift and record its entire contribution as a single sticky `1`.
+fn align_to_common_exp(a: &BigFloat, b: &BigFloat, target_prec: u32) -> (i64, BigUint, BigUint) {
     if a.exponent == b.exponent {
-        (a.exponent, a.mantissa.clone(), b.mantissa.clone())
-    } else if a.exponent > b.exponent {
-        let shift = (a.exponent - b.exponent) as u64;
-        let lhs = a.mantissa.shl_bits(shift);
-        (b.exponent, lhs, b.mantissa.clone())
+        return (a.exponent, a.mantissa.clone(), b.mantissa.clone());
+    }
+    // Identify the higher-exponent ("big") and lower-exponent ("small") operand.
+    let (big, small, big_is_a) = if a.exponent > b.exponent {
+        (a, b, true)
     } else {
-        let shift = (b.exponent - a.exponent) as u64;
-        let rhs = b.mantissa.shl_bits(shift);
-        (a.exponent, a.mantissa.clone(), rhs)
+        (b, a, false)
+    };
+    // Exponent gap; computed in i128 so it cannot overflow i64 subtraction.
+    let gap: u64 = (big.exponent as i128 - small.exponent as i128) as u64;
+    // Beyond `cap` bits of shift the small operand cannot reach the guard
+    // region below the retained mantissa. `cap` is bounded by the operand
+    // precisions, so the shifted mantissa allocation is always bounded.
+    let cap = big.mantissa.bit_length() + u64::from(target_prec) + u64::from(ALIGN_GUARD_BITS);
+    // Use exact alignment while the small operand can still touch (or overlap)
+    // the guard region; `threshold` guarantees `small < 1` unit at `common_exp`
+    // in the capped branch below.
+    let threshold = cap + small.mantissa.bit_length();
+    let (common_exp, big_mag, small_mag) = if gap <= threshold {
+        // Exact alignment — the shift is bounded by `threshold`.
+        (
+            small.exponent,
+            big.mantissa.shl_bits(gap),
+            small.mantissa.clone(),
+        )
+    } else {
+        // Capped alignment: shift the big operand up by only `cap` bits and
+        // represent the far-below small operand as one sticky bit. This keeps
+        // add/sub correctly rounded:
+        //   - equal signs:   big_mag + 1 sets the sticky bit above big's zero
+        //                     tail, so the sum rounds back to `big`;
+        //   - opposite signs: |big_mag - 1| borrows through big's zero tail,
+        //                     leaving an all-ones sticky tail — the near-tie
+        //                     and power-of-two predecessor cases then round
+        //                     correctly in `from_parts`.
+        (
+            big.exponent.saturating_sub(cap as i64),
+            big.mantissa.shl_bits(cap),
+            BigUint::one(),
+        )
+    };
+    if big_is_a {
+        (common_exp, big_mag, small_mag)
+    } else {
+        (common_exp, small_mag, big_mag)
     }
 }
 

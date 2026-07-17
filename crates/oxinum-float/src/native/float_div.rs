@@ -196,42 +196,46 @@ fn rem_core(a: &BigFloat, b: &BigFloat) -> BigFloat {
     if b.is_infinite() {
         return a.clone();
     }
+    let prec = a.precision.max(b.precision);
     // Both finite, b nonzero.
     if a.is_zero() {
-        return BigFloat::zero(a.precision.max(b.precision));
+        return BigFloat::zero(prec);
     }
-    // quotient = a / b  (exact enough at high precision)
-    let prec = a.precision.max(b.precision);
-    let q = div_ieee(a, b);
-    // Truncate toward zero: drop the fractional part.
-    let q_trunc = q.trunc_to_integer(prec, RoundingMode::ToZero);
-    // remainder = a - trunc(a/b) * b
-    a.clone() - q_trunc * b.clone()
-}
-
-impl BigFloat {
-    /// Truncate mantissa to an integer value (discard bits below the binary
-    /// point). The result has the same precision as `self` rounded to `prec`.
-    fn trunc_to_integer(&self, prec: u32, mode: RoundingMode) -> Self {
-        if self.is_zero() {
-            return BigFloat::zero(prec);
-        }
-        // The value is  m * 2^exp  where m is the stored mantissa.
-        // If exp >= 0 the number is already an integer.
-        if self.exponent >= 0 {
-            return self.clone().with_precision(prec, mode);
-        }
-        // exponent < 0: the fractional part occupies |exp| bits of the mantissa.
-        let frac_bits = (-self.exponent) as u64;
-        let mant_bits = self.mantissa.bit_length();
-        if frac_bits >= mant_bits {
-            // Entirely fractional — truncates to zero.
-            return BigFloat::zero(prec);
-        }
-        // Drop the low `frac_bits` bits of the mantissa and set exponent = 0.
-        let int_mantissa = self.mantissa.shr_bits(frac_bits);
-        BigFloat::from_parts(self.sign, int_mantissa, 0, prec, mode)
+    // Truncated IEEE remainder: r = a - trunc(a/b) * b, with |r| < |b| and
+    // sign(r) == sign(a). The integer quotient must be computed at FULL
+    // precision: rounding a/b to `prec` bits first (as an earlier version did)
+    // corrupts the integer part whenever it needs more than `prec` bits, which
+    // leaves a remainder outside [0, |b|). Working directly on the mantissas
+    // keeps the remainder exact.
+    //
+    // With a = m_a * 2^e_a and b = m_b * 2^e_b, let d = e_a - e_b:
+    //   d >= 0 : numerator = m_a << d,  denom = m_b,          rem_exp = e_b
+    //   d <  0 : numerator = m_a,       denom = m_b << (-d),  rem_exp = e_a
+    // Then floor(numerator / denom) == trunc(|a/b|), and the division remainder
+    // r satisfies  |a| - trunc(|a/b|) * |b| == r * 2^min(e_a, e_b), with
+    // 0 <= r < denom, so the returned value lies in [0, |b|). The `i128`
+    // subtraction avoids overflow when the exponents straddle the i64 range.
+    let d: i128 = a.exponent as i128 - b.exponent as i128;
+    let (numerator, denom, rem_exp) = if d >= 0 {
+        (
+            a.mantissa.shl_bits(d as u64),
+            b.mantissa.clone(),
+            b.exponent,
+        )
+    } else {
+        (
+            a.mantissa.clone(),
+            b.mantissa.shl_bits((-d) as u64),
+            a.exponent,
+        )
+    };
+    let (_quotient, r) = divrem(&numerator, &denom);
+    if r.is_zero() {
+        return BigFloat::zero(prec);
     }
+    // r * 2^rem_exp is exact and strictly less than |b|; carry the dividend's
+    // sign per the IEEE truncated-remainder rule.
+    BigFloat::from_parts(a.sign, r, rem_exp, prec, RoundingMode::ToZero)
 }
 
 impl Rem<&BigFloat> for &BigFloat {
