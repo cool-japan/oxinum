@@ -43,37 +43,167 @@ use oxinum_core::{OxiNumError, OxiNumResult, Sign};
 use oxinum_int::native::BigUint;
 
 use super::float::{BigFloat, FloatClass, RoundingMode};
+#[cfg(doc)]
+use super::float_convert::MAX_EXACT_CONVERSION_BITS;
 
 // ===========================================================================
 // Shared big-integer helpers
 // ===========================================================================
 
+/// Width, in bits, of the exact big-integer arithmetic that
+/// [`decimal_magnitude`] would perform for `value`.
+///
+/// The algorithm cross-multiplies `m·2^max(e,0)·10^max(-k,0)` against
+/// `2^max(-e,0)·10^max(k,0)`, where `k` tracks the value's decimal exponent —
+/// which is itself proportional to the binary exponent. So `|e|` (plus the
+/// mantissa width) is the right cost proxy in both directions.
+///
+/// This matters because `e` is a free `i64`: `BigFloat::from_parts` imposes no
+/// EMAX and [`BigFloat::from_hex_float`] parses the `p` exponent straight out
+/// of an untrusted string, so a 15-character input such as `"0x1p2000000000"`
+/// would otherwise drive a multi-hundred-megabyte allocation *and* a
+/// multiplication of two such operands.
+fn decimal_magnitude_cost_bits(value: &BigFloat) -> u64 {
+    value
+        .mantissa()
+        .bit_length()
+        .saturating_add(value.exponent().unsigned_abs())
+}
+
+/// Bit budget for the *decimal-formatting* path specifically
+/// ([`BigFloat::to_scientific_string`] / [`BigFloat::to_engineering_string`]),
+/// tighter than the shared [`MAX_EXACT_CONVERSION_BITS`].
+///
+/// `decimal_magnitude_cost_bits` is a proxy for the size of the big integers
+/// involved, but the two guards that consult it do very different amounts of
+/// work per bit: the `to_bigint_*` / `float_to_rational` conversions in
+/// `float_convert.rs` only ever *shift* (`BigUint::shl_bits`), an `O(n)`
+/// linear allocation all the way up to `MAX_EXACT_CONVERSION_BITS` (128
+/// Mibits, a 16 MiB integer). Decimal formatting additionally computes an
+/// exact power of ten of comparable size (`pow10`, `O(log n)` balanced
+/// multiplications) and divides two comparable-magnitude big integers by it
+/// (`round_ratio_half_even`) — real work that, even after caching/binary
+/// exponentiation removed the `O(n^2)` blowup a naive implementation has,
+/// still grows much faster than linearly once the operands leave the small
+/// schoolbook-multiplication regime. Reusing the shared, far more permissive
+/// budget here would let a well-formed exponent nowhere near
+/// `MAX_EXACT_CONVERSION_BITS` (e.g. `"0x1p9999999"`, an 11-byte string) cost
+/// multiple seconds of CPU per formatting call — a DoS on any service that
+/// formats attacker-supplied numbers.
+///
+/// `2^19` bits (~524,288 bits, ~157,800 decimal digits) is calibrated by
+/// measurement: every `to_scientific_string`/`to_engineering_string` call
+/// exercised up to this size completed in well under 100 ms (typically
+/// single-digit milliseconds), while values beyond it can measurably reach
+/// multi-second territory (see `crates/oxinum-float/tests/
+/// decimal_format_dos_regression.rs`). It sits ~5x above the largest
+/// exponent this crate's own test suite (and any realistic caller formatting
+/// an actual float/double/extended-precision value, whose binary exponent
+/// tops out at a few thousand at most) exercises in decimal form, so nothing
+/// that previously rendered in reasonable time is pushed into the hex
+/// fallback. Beyond it, `to_hex_string` remains a lossless, `O(n)`-cost
+/// alternative rendering — never a rejection.
+const MAX_DECIMAL_FORMAT_BITS: u64 = 1 << 19;
+
 /// `10^n` as a [`BigUint`]. `10^0 == 1`.
+///
+/// Computed by binary (square-and-multiply) exponentiation so every
+/// multiplication is *balanced* (roughly equal-sized operands), which lets
+/// [`BigUint`]'s Karatsuba / Toom-Cook-3 tiers engage for the large
+/// intermediate values this function is specifically here to produce.
+///
+/// # Why this matters
+///
+/// The previous implementation built `10^n` by repeatedly multiplying a
+/// growing accumulator by a *fixed*, small (`10^19`) chunk: `n / 19`
+/// sequential multiplies, each one a `k`-limb-by-1-limb pass. Multiplying a
+/// `k`-limb number by a 1-limb constant only ever costs `O(k)`, no matter how
+/// fast the underlying multiply algorithm is — Karatsuba/Toom-3 need *both*
+/// operands to be large to pay off, and a 1-limb operand never qualifies. So
+/// the accumulator's size grew linearly with the iteration count while each
+/// step's cost also grew linearly, making the whole loop `O(n^2)`: `decimal_magnitude_cost_bits`'s
+/// guard (`MAX_EXACT_CONVERSION_BITS`, 128 Mibits) assumes work roughly
+/// linear in `n`, so a 15-byte hex-float literal such as `"0x1p9999999"`
+/// (well inside that bit budget) could still drive tens of seconds of CPU —
+/// exactly the cost model mismatch this function closes. Binary
+/// exponentiation instead does `O(log n)` multiplications of same-sized
+/// operands, so it benefits from the fast tiers exactly where it matters
+/// most (the final, largest squarings).
 fn pow10(n: u64) -> BigUint {
-    // Group by chunks of 10^19 (largest power of ten fitting in u64) to keep
-    // the number of big-integer multiplies small.
-    const CHUNK_EXP: u64 = 19;
-    const CHUNK_VAL: u64 = 10_000_000_000_000_000_000; // 10^19
-    let mut acc = BigUint::one();
-    let full = n / CHUNK_EXP;
-    let rem = n % CHUNK_EXP;
-    let chunk = BigUint::from_u64(CHUNK_VAL);
-    for _ in 0..full {
-        acc = &acc * &chunk;
+    if n == 0 {
+        return BigUint::one();
     }
-    if rem > 0 {
-        let mut tail: u64 = 1;
-        for _ in 0..rem {
-            tail *= 10;
+    let mut base = BigUint::from_u64(10);
+    let mut result = BigUint::one();
+    let mut e = n;
+    while e > 0 {
+        if e & 1 == 1 {
+            result = &result * &base;
         }
-        acc = &acc * &BigUint::from_u64(tail);
+        e >>= 1;
+        if e > 0 {
+            base = &base * &base;
+        }
     }
-    acc
+    result
 }
 
 /// `2^n` as a [`BigUint`].
 fn pow2(n: u64) -> BigUint {
     BigUint::one().shl_bits(n)
+}
+
+/// A single cached power of ten (`10^exp == value`), reused across the
+/// cluster of nearby exponents [`decimal_magnitude`] evaluates.
+///
+/// `decimal_magnitude`'s correction loop and Step 3 only ever need `10^x`
+/// for `x` values that sit within `O(sig_digits)` of each other (consecutive
+/// correction-loop candidates differ by exactly 1; Step 3's exponent is
+/// exactly `sig_digits - 1` below the final candidate). Calling the
+/// `O(log n)`-multiplication [`pow10`] fresh for each one redundantly
+/// repeats the same *large*, balanced multiplications for numbers that
+/// differ from each other only by a handful of factors of ten. Scaling the
+/// previously cached value by `10^|delta|` instead is one big-by-tiny
+/// multiply/divide — `O(n)` with a tiny constant — and `delta` is bounded by
+/// the gap between calls (at most `sig_digits`), never by the exponent's own
+/// magnitude.
+struct Pow10Cache {
+    exp: u64,
+    value: BigUint,
+}
+
+/// `10^target`, reusing and incrementally rescaling `*cache` instead of
+/// recomputing [`pow10`] from scratch whenever a power of ten is already
+/// cached nearby. `target == 0` short-circuits to `1` without touching the
+/// cache.
+fn pow10_cached(cache: &mut Option<Pow10Cache>, target: u64) -> BigUint {
+    if target == 0 {
+        return BigUint::one();
+    }
+    match cache {
+        Some(c) if c.exp == target => c.value.clone(),
+        Some(c) => {
+            let value = if target > c.exp {
+                &c.value * &pow10(target - c.exp)
+            } else {
+                // Exact: `c.value` is `10^(c.exp)` and `c.exp > target`
+                // here, so this divides out `10^(c.exp - target)` with zero
+                // remainder.
+                &c.value / &pow10(c.exp - target)
+            };
+            c.exp = target;
+            c.value = value.clone();
+            value
+        }
+        None => {
+            let value = pow10(target);
+            *cache = Some(Pow10Cache {
+                exp: target,
+                value: value.clone(),
+            });
+            value
+        }
+    }
 }
 
 /// Round the exact rational `num / den` (with `den > 0`) to the nearest
@@ -115,6 +245,19 @@ fn decimal_magnitude(value: &BigFloat, sig_digits: usize) -> (String, i64) {
     let m = value.mantissa();
     let e = value.exponent();
 
+    let e_pos = if e > 0 { e as u64 } else { 0 };
+    // `unsigned_abs`, not `-e`: `e` can reach `i64::MIN`.
+    let e_neg = if e < 0 { e.unsigned_abs() } else { 0 };
+
+    // Hoisted out of the comparator below: both depend only on `e`/`m`, not
+    // on the decimal candidate under test, so computing them once (rather
+    // than once per comparison, as the previous version did inside the
+    // closure) avoids a redundant `O(e_pos)`-bit allocation on every
+    // correction-loop iteration. Step 3 reuses these same two values instead
+    // of rebuilding them a second time.
+    let m_shifted = m.shl_bits(e_pos); // m * 2^max(e, 0)
+    let two_pow_e_neg = pow2(e_neg); // 2^max(-e, 0)
+
     // --- Step 1: estimate E = floor(log10(|V|)). ---
     // top_bit position = e + (bit_length - 1) is the binary exponent of |V|.
     let top_bit = e.saturating_add(m.bit_length() as i64 - 1);
@@ -125,57 +268,55 @@ fn decimal_magnitude(value: &BigFloat, sig_digits: usize) -> (String, i64) {
     // Compare |V| = m·2^e against 10^cand via cross-multiplied big integers:
     //   m·2^e  ⪋ 10^cand
     //   m·2^max(e,0)·10^max(-cand,0)  ⪋  2^max(-e,0)·10^max(cand,0)
-    let cmp_vs_pow10 = |cand: i64| -> Ordering {
-        let e_pos = e.max(0) as u64;
-        let e_neg = (-e).max(0) as u64;
+    //
+    // `pow10_cache` carries a single big power of ten across every candidate
+    // this loop (and Step 3 below) evaluates — see `Pow10Cache`'s doc
+    // comment for why that turns several independent large `pow10` calls
+    // into one, plus cheap incremental rescaling.
+    let mut pow10_cache: Option<Pow10Cache> = None;
+    let cmp_vs_pow10 = |cand: i64,
+                        m_shifted: &BigUint,
+                        two_pow_e_neg: &BigUint,
+                        cache: &mut Option<Pow10Cache>|
+     -> Ordering {
         let c_pos = cand.max(0) as u64;
         let c_neg = (-cand).max(0) as u64;
-        let lhs = {
-            let mut x = m.shl_bits(e_pos);
-            if c_neg > 0 {
-                x = &x * &pow10(c_neg);
-            }
-            x
+        let lhs = if c_neg > 0 {
+            m_shifted * &pow10_cached(cache, c_neg)
+        } else {
+            m_shifted.clone()
         };
-        let rhs = {
-            let mut x = pow2(e_neg);
-            if c_pos > 0 {
-                x = &x * &pow10(c_pos);
-            }
-            x
+        let rhs = if c_pos > 0 {
+            two_pow_e_neg * &pow10_cached(cache, c_pos)
+        } else {
+            two_pow_e_neg.clone()
         };
         lhs.cmp(&rhs)
     };
     // Nudge up while |V| >= 10^(E+1).
-    while cmp_vs_pow10(big_e + 1) != Ordering::Less {
+    while cmp_vs_pow10(big_e + 1, &m_shifted, &two_pow_e_neg, &mut pow10_cache) != Ordering::Less {
         big_e += 1;
     }
     // Nudge down while |V| < 10^E.
-    while cmp_vs_pow10(big_e) == Ordering::Less {
+    while cmp_vs_pow10(big_e, &m_shifted, &two_pow_e_neg, &mut pow10_cache) == Ordering::Less {
         big_e -= 1;
     }
 
     // --- Step 3: N = round(|V| / 10^(E-D+1)), ties to even. ---
     let k = big_e - (d as i64) + 1; // place value of the least significant digit
-    let e_pos = e.max(0) as u64;
-    let e_neg = (-e).max(0) as u64;
     let k_pos = k.max(0) as u64;
     let k_neg = (-k).max(0) as u64;
     // num = m · 2^max(e,0) · 10^max(-k,0)
-    let num = {
-        let mut x = m.shl_bits(e_pos);
-        if k_neg > 0 {
-            x = &x * &pow10(k_neg);
-        }
-        x
+    let num = if k_neg > 0 {
+        &m_shifted * &pow10_cached(&mut pow10_cache, k_neg)
+    } else {
+        m_shifted
     };
     // den = 2^max(-e,0) · 10^max(k,0)
-    let den = {
-        let mut x = pow2(e_neg);
-        if k_pos > 0 {
-            x = &x * &pow10(k_pos);
-        }
-        x
+    let den = if k_pos > 0 {
+        &two_pow_e_neg * &pow10_cached(&mut pow10_cache, k_pos)
+    } else {
+        two_pow_e_neg
     };
     let n = round_ratio_half_even(&num, &den);
 
@@ -218,6 +359,15 @@ impl BigFloat {
     /// assert_eq!(x.to_scientific_string(5), "1.2345e4");
     /// assert_eq!(x.to_scientific_string(1), "1e4");
     /// ```
+    ///
+    /// # Extreme exponents
+    ///
+    /// A decimal rendering of `±m·2^e` requires exact big-integer arithmetic
+    /// roughly `|e|` bits wide, *plus* an exact power of ten of comparable
+    /// size and a division by it — real work, not just an allocation. When
+    /// that exceeds `MAX_DECIMAL_FORMAT_BITS` this method returns the
+    /// lossless [`BigFloat::to_hex_string`] rendering instead of paying for
+    /// it. See `MAX_DECIMAL_FORMAT_BITS` for how that budget was chosen.
     pub fn to_scientific_string(&self, sig_digits: usize) -> String {
         // Non-finite values must be handled before the is_zero() check, since
         // NaN and Inf have mantissa=0 and would otherwise format incorrectly.
@@ -243,6 +393,13 @@ impl BigFloat {
             }
             s.push_str("e0");
             return s;
+        }
+        // Bounded-work guard: fall back to the exact (and cheap, O(n)) hex
+        // rendering rather than paying the super-linear cost of exact power-
+        // of-ten construction + division at extreme magnitude. See
+        // `MAX_DECIMAL_FORMAT_BITS`.
+        if decimal_magnitude_cost_bits(self) > MAX_DECIMAL_FORMAT_BITS {
+            return self.to_hex_string();
         }
         let (digits, exp10) = decimal_magnitude(self, d);
         let mut out = String::new();
@@ -278,6 +435,12 @@ impl BigFloat {
     /// let x = BigFloat::from_i64(12345, 64, RoundingMode::HalfEven);
     /// assert_eq!(x.to_engineering_string(5), "12.345e3");
     /// ```
+    ///
+    /// # Extreme exponents
+    ///
+    /// Same bounded-work fallback as [`BigFloat::to_scientific_string`]:
+    /// beyond `MAX_DECIMAL_FORMAT_BITS` this returns the lossless
+    /// [`BigFloat::to_hex_string`] rendering instead.
     pub fn to_engineering_string(&self, sig_digits: usize) -> String {
         // Non-finite values must be handled before the is_zero() check, since
         // NaN and Inf have mantissa=0 and would otherwise format incorrectly.
@@ -303,6 +466,13 @@ impl BigFloat {
             }
             s.push_str("e0");
             return s;
+        }
+        // Bounded-work guard: fall back to the exact (and cheap, O(n)) hex
+        // rendering rather than paying the super-linear cost of exact power-
+        // of-ten construction + division at extreme magnitude. See
+        // `MAX_DECIMAL_FORMAT_BITS`.
+        if decimal_magnitude_cost_bits(self) > MAX_DECIMAL_FORMAT_BITS {
+            return self.to_hex_string();
         }
         let (digits, exp10) = decimal_magnitude(self, d);
         // Engineering exponent: snap down to the nearest multiple of three.
@@ -458,6 +628,14 @@ impl BigFloat {
     /// prefix, a missing `p` exponent, non-hex digits in the significand, a
     /// non-decimal exponent, or stray characters.
     ///
+    /// Returns [`OxiNumError::Overflow`] when the parsed value's binary
+    /// magnitude falls outside `[EMIN, EMAX]` (see [`BigFloat::try_from_parts`],
+    /// [`BigFloat::EMAX`]). A well-formed but out-of-range literal such as
+    /// `"0x1p9223372036854775807"` is *refused*, never saturated: a 23-byte
+    /// string must not parse into a silently different number, and the whole
+    /// point of the range is that no such exponent reaches the shift-driven
+    /// operations downstream.
+    ///
     /// # Examples
     ///
     /// ```
@@ -465,6 +643,9 @@ impl BigFloat {
     /// // 0x1.8p3 = 1.5 × 2^3 = 12.
     /// let x = BigFloat::from_hex_float("0x1.8p3", 53).expect("valid hex float");
     /// assert_eq!(x.to_f64(), 12.0);
+    ///
+    /// // An exponent past EMAX is reported rather than clamped.
+    /// assert!(BigFloat::from_hex_float("0x1p9223372036854775807", 53).is_err());
     /// ```
     pub fn from_hex_float(s: &str, prec: u32) -> OxiNumResult<Self> {
         let bytes = s.as_bytes();
@@ -574,12 +755,11 @@ impl BigFloat {
         }
 
         let exponent = p_exp.saturating_sub(frac_nibbles.saturating_mul(4));
-        Ok(Self::from_parts(
-            sign,
-            mantissa,
-            exponent,
-            prec,
-            RoundingMode::HalfEven,
-        ))
+        // `try_from_parts`, not `from_parts`: this is the crate's one
+        // untrusted-string entry point, so an out-of-range `p` exponent is
+        // reported as `OxiNumError::Overflow` rather than silently saturated
+        // into a different (and much smaller) number. A 22-byte string such as
+        // `"0x1p9223372036854775807"` must not parse as `2^EMAX`.
+        Self::try_from_parts(sign, mantissa, exponent, prec, RoundingMode::HalfEven)
     }
 }

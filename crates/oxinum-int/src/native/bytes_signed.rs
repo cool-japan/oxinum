@@ -111,7 +111,7 @@ impl BigInt {
             let mag_minus_one = self
                 .magnitude()
                 .checked_sub(&BigUint::one())
-                .unwrap_or_else(BigUint::zero);
+                .expect("|n| - 1 invariant: |n| >= 1 in the negative-strict branch");
             let mut bytes = mag_minus_one.to_bytes_le();
             // `to_bytes_le()` strips trailing zeros in LE-order (i.e. the
             // high bytes). For two's-complement encoding we need to invert

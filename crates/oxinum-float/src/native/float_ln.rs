@@ -82,13 +82,17 @@ impl BigFloat {
         let guard = 32u32 + prec / 16 + 8;
         let work_prec = prec.saturating_add(guard);
 
-        let m = BigFloat::from_parts(
+        // `try_from_parts`: `m ∈ [0.5, 1.0)` by construction (exponent
+        // `-prec` against a `prec`-bit mantissa), so the range check cannot
+        // fire — but propagating keeps that invariant enforced rather than
+        // assumed.
+        let m = BigFloat::try_from_parts(
             Sign::Positive,
             self.mantissa.clone(),
             -prec_i,
             work_prec,
             mode,
-        );
+        )?;
 
         // --- Newton's method for y = ln(m) ---
         // m is in [0.5, 1.0), so ln(m) is in (-ln(2), 0].

@@ -13,8 +13,12 @@
 //! # Phase 2 scope (this module)
 //!
 //! - Construction / decomposition: `zero`, `nan`, `infinity`, `neg_infinity`,
-//!   `from_i64`, `from_f64`, `to_f64`, `from_parts`, `with_precision`,
-//!   `round_to_precision`.
+//!   `from_i64`, `from_f64`, `to_f64`, `from_parts`, `try_from_parts`,
+//!   `with_precision`, `round_to_precision`.
+//! - Exponent range: `BigFloat::EMIN` / `BigFloat::EMAX` bound a finite value's
+//!   binary magnitude (`BigFloat::ilogb`) to `±2^40`. `try_from_parts` rejects
+//!   an out-of-range magnitude with `OxiNumError::Overflow`; `from_parts`
+//!   saturates to the boundary so the non-`Result` operators stay total.
 //! - Accessors: `precision`, `sign`, `mantissa`, `exponent`, `is_zero`,
 //!   `is_finite`, `is_infinite`, `is_nan`, `is_normal`, `classify`,
 //!   `is_sign_positive`, `is_sign_negative`, `signum`, `abs`, `neg`.
@@ -74,6 +78,7 @@ mod serde_impl;
 pub use constants::{e_const, ln2, pi};
 pub use context::FloatContext;
 pub use float::{BigFloat, FloatClass, RoundingMode};
+pub use float_convert::MAX_EXACT_CONVERSION_BITS;
 
 #[cfg(feature = "num-traits")]
 pub use num_traits_impl::ParseBigFloatError;

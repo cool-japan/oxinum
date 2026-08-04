@@ -122,10 +122,13 @@ Add `proptest = "1"` to `[workspace.dependencies]` and `[dev-dependencies] propt
 <!-- production-readiness-backlog 2026-07-16 -->
 ## Production-Readiness Backlog — 2026-07-16
 
-_Consolidated from static audit + Opus adversarial bug-hunt (48 verified defects across noffi) + baseline nextest/clippy + design investigation. See `../NOFFI_PRODUCTION_BACKLOG.md` for the full cross-project list and severity/model legend. Not implemented; no commits._
+_Consolidated from static audit + Opus adversarial bug-hunt (48 verified defects across noffi) + baseline nextest/clippy + design investigation. See `../NOFFI_PRODUCTION_BACKLOG.md` for the full cross-project list and severity/model legend. All three items below were implemented in commit `ee8a79f` ("production", 2026-07-18); see `CHANGELOG.md` under `[0.1.4] - Unreleased` for the user-facing summary._
 
 **Confirmed bugs — Opus-verified:**
-- [ ] **A · high** `oxinum-float/src/native/float_div.rs:205` — BigFloat `%`/rem rounds quotient to `prec` sig-bits before trunc → wrong remainder (not in [0,|b|)) whenever |a/b| integer part needs > prec bits. R2/N0
-- [ ] **S · med** `oxinum-float/src/native/float_add.rs:87` — add/sub aligns by left-shifting mantissa the full exponent diff → alloc ∝ 2^(exp_diff) bits → unbounded alloc/abort from a large valid exponent gap. R2/N0
+- [x] **A · high** `oxinum-float/src/native/float_div.rs:205` — BigFloat `%`/rem rounds quotient to `prec` sig-bits before trunc → wrong remainder (not in [0,|b|)) whenever |a/b| integer part needs > prec bits. R2/N0 — fixed in commit `ee8a79f`: `rem_core` now works directly on exact mantissas (see `crates/oxinum-float/tests/regression_rem_align.rs`).
+- [x] **S · med** `oxinum-float/src/native/float_add.rs:87` — add/sub aligns by left-shifting mantissa the full exponent diff → alloc ∝ 2^(exp_diff) bits → unbounded alloc/abort from a large valid exponent gap. R2/N0 — fixed in commit `ee8a79f`: `align_to_common_exp` caps the shift and collapses the far operand to a sticky bit. (The same unbounded-shift class was independently found still present in `rem_core` and `bs_transcendental::split_arg`; both were subsequently closed — `rem_core` via a bounded `pow2_mod` square-and-multiply reduction, `split_arg` via an `arg_is_negligible` short-circuit plus a capped, fallible lift — see `CHANGELOG.md` `[0.1.4]` Fixed.)
 **Designed / audit:**
-- [ ] **B/med · N1** panic!17 triage → checked_* APIs or documented; parse fuzz. (baseline GREEN, 1612 pass.)
+- [x] **B/med · N1** panic!17 triage → checked_* APIs or documented; parse fuzz. (baseline GREEN, 1612 pass.) — done in commit `ee8a79f`: all 5 production `panic!` sites documented with `# Panics` + a `checked_*` alternative; `crates/oxinum/tests/fuzz_parse.rs` added (214-line proptest harness, 1024 cases).
+
+**Structural follow-up (closes the root cause of the two unbounded-shift bugs above):**
+- [x] **S · hard** `BigFloat` had no exponent range, so a free `i64` exponent forced every shift-driven operation to defend itself individually. `BigFloat::EMAX` / `EMIN` (`±2^40` of binary magnitude) are now enforced at construction: `try_from_parts` rejects out-of-range parts with `OxiNumError::Overflow`, `from_parts` saturates (documented), `from_hex_float` — the untrusted-string entry point — rejects, and `ilogb()` exposes the constrained quantity. The per-operation budgets are kept as the complementary bound on what a single operation may *materialize*. Suite: `crates/oxinum-float/tests/exponent_range.rs`.

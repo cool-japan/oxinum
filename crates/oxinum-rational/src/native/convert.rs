@@ -14,7 +14,7 @@
 //! `oxinum-rational` → `oxinum-float` → `oxinum-int` — no cycle.
 
 use oxinum_core::{OxiNumError, OxiNumResult};
-use oxinum_float::native::{BigFloat, RoundingMode};
+use oxinum_float::native::{BigFloat, RoundingMode, MAX_EXACT_CONVERSION_BITS};
 use oxinum_int::native::{BigInt, BigUint};
 
 use super::BigRational;
@@ -72,13 +72,21 @@ pub fn rational_to_float(r: &BigRational, prec: u32, mode: RoundingMode) -> OxiN
 ///
 /// # Panics
 ///
-/// This function never panics for any finite or zero `BigFloat`: the
-/// `exponent < 0` branch always builds `den = 2^(-exponent)`, which is
-/// non-zero by construction, so the internal `BigRational::from_parts` call
-/// can never observe the zero-denominator precondition it enforces. The
-/// `unwrap_or_else` there exists solely to convert that statically-impossible
-/// case into a loud failure (rather than silently misbehaving) if the
-/// invariant is ever broken by a future refactor.
+/// Panics when the exact rational would need more than
+/// [`MAX_EXACT_CONVERSION_BITS`] bits in its numerator or denominator. A
+/// `BigFloat`'s exponent is a free `i64` — `from_parts` imposes no EMAX and
+/// `BigFloat::from_hex_float` parses the `p` exponent straight out of an
+/// untrusted string — so `2^(2^40)` is a perfectly valid value whose exact
+/// rational form needs ~137 GB, and `2^-(2^40)` needs the same for its
+/// denominator. Use [`try_float_to_rational`] for a non-panicking alternative.
+///
+/// Within that budget the function never panics: the `exponent < 0` branch
+/// always builds `den = 2^(-exponent)`, which is non-zero by construction, so
+/// the internal `BigRational::from_parts` call can never observe the
+/// zero-denominator precondition it enforces. The `unwrap_or_else` there
+/// exists solely to convert that statically-impossible case into a loud
+/// failure (rather than silently misbehaving) if the invariant is ever broken
+/// by a future refactor.
 ///
 /// # Examples
 ///
@@ -95,8 +103,42 @@ pub fn rational_to_float(r: &BigRational, prec: u32, mode: RoundingMode) -> OxiN
 /// assert_eq!(r, expected);
 /// ```
 pub fn float_to_rational(f: &BigFloat) -> BigRational {
+    match try_float_to_rational(f) {
+        Ok(r) => r,
+        Err(e) => panic!("float_to_rational: {e}"),
+    }
+}
+
+/// Non-panicking [`float_to_rational`].
+///
+/// Returns [`OxiNumError::Overflow`] when the exact numerator or denominator
+/// would exceed [`MAX_EXACT_CONVERSION_BITS`], instead of requesting an
+/// allocation large enough to abort the process.
+///
+/// # Examples
+///
+/// ```
+/// use oxinum_core::Sign;
+/// use oxinum_float::native::{BigFloat, RoundingMode};
+/// use oxinum_int::native::BigUint;
+/// use oxinum_rational::native::try_float_to_rational;
+///
+/// let f = BigFloat::from_f64(1.5, 64).expect("1.5");
+/// assert_eq!(try_float_to_rational(&f).expect("in budget").to_string(), "3/2");
+///
+/// // 2^(2^40) is a valid BigFloat; its exact rational form is ~137 GB.
+/// let huge = BigFloat::from_parts(
+///     Sign::Positive,
+///     BigUint::one(),
+///     1i64 << 40,
+///     53,
+///     RoundingMode::HalfEven,
+/// );
+/// assert!(try_float_to_rational(&huge).is_err());
+/// ```
+pub fn try_float_to_rational(f: &BigFloat) -> OxiNumResult<BigRational> {
     if f.is_zero() {
-        return BigRational::zero();
+        return Ok(BigRational::zero());
     }
 
     let mantissa = f.mantissa().clone();
@@ -106,20 +148,43 @@ pub fn float_to_rational(f: &BigFloat) -> BigRational {
     if exponent >= 0 {
         // numerator = mantissa * 2^exponent (always a positive integer)
         let shift = exponent as u64;
+        let bits = mantissa.bit_length().saturating_add(shift);
+        if bits > MAX_EXACT_CONVERSION_BITS {
+            return Err(exact_conversion_overflow("numerator", bits));
+        }
         let num_u = mantissa.shl_bits(shift);
         let num = BigInt::from_parts(sign, num_u);
-        BigRational::from_integer(num)
+        Ok(BigRational::from_integer(num))
     } else {
-        // exponent < 0 → denominator = 2^(-exponent)
-        let neg_exp = (-exponent) as u64;
+        // exponent < 0 → denominator = 2^(-exponent).
+        // `unsigned_abs`, not `-exponent`: the exponent can legitimately reach
+        // `i64::MIN` (BigFloat lowers it with `saturating_sub` when padding the
+        // mantissa), and negating `i64::MIN` overflows.
+        let neg_exp = exponent.unsigned_abs();
+        let bits = neg_exp.saturating_add(1);
+        if bits > MAX_EXACT_CONVERSION_BITS {
+            return Err(exact_conversion_overflow("denominator", bits));
+        }
         let den = BigUint::one().shl_bits(neg_exp);
         let num = BigInt::from_parts(sign, mantissa);
         // `den > 0` is guaranteed (it's a power of two), so from_parts always
         // succeeds.  We propagate any unexpected error as a panic because it
         // signals a broken invariant.
-        BigRational::from_parts(num, den)
-            .unwrap_or_else(|e| panic!("float_to_rational: broken invariant: {e}"))
+        Ok(BigRational::from_parts(num, den)
+            .unwrap_or_else(|e| panic!("float_to_rational: broken invariant: {e}")))
     }
+}
+
+/// Build the shared over-budget error for exact `BigFloat` → rational
+/// conversions, mirroring `oxinum_float`'s wording.
+fn exact_conversion_overflow(part: &str, bits: u64) -> OxiNumError {
+    OxiNumError::Overflow(
+        format!(
+            "BigFloat -> BigRational: exact {part} needs {bits} bits, above the \
+             MAX_EXACT_CONVERSION_BITS budget of {MAX_EXACT_CONVERSION_BITS}"
+        )
+        .into(),
+    )
 }
 
 // ---------------------------------------------------------------------------

@@ -135,12 +135,9 @@ impl BigFloat {
         let new_exp = even_exp / 2;
 
         // --- Step 5: land at canonical form at the requested precision.
-        Ok(BigFloat::from_parts(
-            Sign::Positive,
-            sqrt_mantissa,
-            new_exp,
-            prec,
-            mode,
-        ))
+        // `try_from_parts`: `sqrt` halves the magnitude of an in-range operand,
+        // so the range check cannot fire; propagating rather than saturating
+        // keeps that reasoning checked at run time instead of assumed.
+        BigFloat::try_from_parts(Sign::Positive, sqrt_mantissa, new_exp, prec, mode)
     }
 }

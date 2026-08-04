@@ -47,6 +47,11 @@ impl BigFloat {
         // Exponent sum — saturating, mirroring `round_to_precision_in_place`'s
         // approach to far-from-the-bound i64 exponent arithmetic.
         let out_exponent = self.exponent.saturating_add(other.exponent);
+        // `from_parts` (saturating), not `try_from_parts`: `mul_ref_with_mode`
+        // and the `Mul` operators built on it are total functions. A product
+        // whose magnitude leaves `[EMIN, EMAX]` saturates to the boundary as
+        // documented on `BigFloat::from_parts`; reaching it requires operands
+        // whose magnitudes already sum past `2^(2^40)`.
         BigFloat::from_parts(out_sign, out_mantissa, out_exponent, target_prec, mode)
     }
 }

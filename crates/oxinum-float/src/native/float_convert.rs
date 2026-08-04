@@ -11,7 +11,36 @@
 use oxinum_core::{OxiNumError, OxiNumResult, Sign};
 use oxinum_int::native::{BigInt, BigUint};
 
-use super::float::{BigFloat, FloatClass, RoundingMode};
+use super::float::{BigFloat, FloatClass, RoundDirection, RoundingMode};
+
+/// Bit budget for an *exact* `BigFloat` → integer / rational conversion.
+///
+/// A `BigFloat` carries a free `i64` exponent — [`BigFloat::from_parts`]
+/// imposes no EMAX and [`BigFloat::from_hex_float`] parses the `p` exponent
+/// straight out of an untrusted string — so `2^(2^40)` is an ordinary,
+/// perfectly valid value. Its *exact* integer form, however, needs ~137 GB.
+/// Without a budget the conversion requests that allocation and the process
+/// dies on an allocation failure, which is an abort rather than a catchable
+/// panic.
+///
+/// `2^27` bits is a 16 MiB integer: orders of magnitude beyond any legitimate
+/// exact conversion, yet small enough that a 15-character input string cannot
+/// amplify into a memory-exhaustion attack. The infallible conversions panic
+/// above this budget (documented under each `# Panics` section); the `try_*`
+/// variants return
+/// [`OxiNumError::Overflow`](oxinum_core::OxiNumError::Overflow) instead.
+pub const MAX_EXACT_CONVERSION_BITS: u64 = 1 << 27;
+
+/// Build the shared over-budget error for exact conversions.
+pub(crate) fn exact_conversion_overflow(what: &str, bits: u64) -> OxiNumError {
+    OxiNumError::Overflow(
+        format!(
+            "{what}: exact result needs {bits} bits, above the \
+             MAX_EXACT_CONVERSION_BITS budget of {MAX_EXACT_CONVERSION_BITS}"
+        )
+        .into(),
+    )
+}
 
 // ---------------------------------------------------------------------------
 // BigFloat → BigInt conversions
@@ -26,7 +55,10 @@ impl BigFloat {
         if self.is_zero() || self.exponent >= 0 {
             return false;
         }
-        let shift = (-self.exponent) as u64;
+        // `unsigned_abs`, not `-self.exponent`: the exponent can legitimately
+        // reach `i64::MIN` because `round_to_precision_in_place` lowers it with
+        // `saturating_sub`, and negating `i64::MIN` overflows.
+        let shift = self.exponent.unsigned_abs();
         // fractional bits live in the low `shift` bits of the mantissa.
         // Any of those bits being set means there is a fractional part.
         // Equivalent: trailing_zeros < shift.
@@ -39,7 +71,10 @@ impl BigFloat {
         if self.is_zero() || self.exponent >= 0 {
             return false;
         }
-        let shift = (-self.exponent) as u64;
+        // `unsigned_abs`, not `-self.exponent`: the exponent can legitimately
+        // reach `i64::MIN` because `round_to_precision_in_place` lowers it with
+        // `saturating_sub`, and negating `i64::MIN` overflows.
+        let shift = self.exponent.unsigned_abs();
         // The half-bit is at position (shift - 1).
         // Exactly 1/2: bit (shift-1) == 1 AND all bits below it are 0.
         // i.e. trailing_zeros == shift - 1.
@@ -51,7 +86,10 @@ impl BigFloat {
         if self.is_zero() || self.exponent >= 0 {
             return false;
         }
-        let shift = (-self.exponent) as u64;
+        // `unsigned_abs`, not `-self.exponent`: the exponent can legitimately
+        // reach `i64::MIN` because `round_to_precision_in_place` lowers it with
+        // `saturating_sub`, and negating `i64::MIN` overflows.
+        let shift = self.exponent.unsigned_abs();
         // The half-bit is at position (shift - 1).
         // More than 1/2: bit (shift-1) == 1 AND at least one lower bit is 1.
         // i.e. trailing_zeros < shift - 1.
@@ -83,27 +121,76 @@ impl BigFloat {
     /// assert_eq!(BigFloat::nan(53).to_bigint_trunc(), BigInt::zero());
     /// assert_eq!(BigFloat::infinity(53).to_bigint_trunc(), BigInt::zero());
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the exact integer would exceed
+    /// [`MAX_EXACT_CONVERSION_BITS`] — e.g. `2^(2^40)`, which is a perfectly
+    /// valid `BigFloat` whose integer form needs ~137 GB. Use
+    /// [`BigFloat::try_to_bigint_trunc`] for a non-panicking alternative.
     pub fn to_bigint_trunc(&self) -> BigInt {
+        match self.try_to_bigint_trunc() {
+            Ok(v) => v,
+            Err(e) => panic!("BigFloat::to_bigint_trunc: {e}"),
+        }
+    }
+
+    /// Non-panicking [`BigFloat::to_bigint_trunc`].
+    ///
+    /// Returns [`OxiNumError::Overflow`] when the exact integer would exceed
+    /// [`MAX_EXACT_CONVERSION_BITS`] instead of requesting an allocation large
+    /// enough to abort the process.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use oxinum_core::Sign;
+    /// use oxinum_float::native::{BigFloat, RoundingMode};
+    /// use oxinum_int::native::{BigInt, BigUint};
+    ///
+    /// let x = BigFloat::from_f64(3.7, 64).expect("3.7");
+    /// assert_eq!(x.try_to_bigint_trunc().expect("in budget"), BigInt::from(3i64));
+    ///
+    /// // 2^(2^40) is a valid BigFloat, but its exact integer form is ~137 GB.
+    /// let huge = BigFloat::from_parts(
+    ///     Sign::Positive,
+    ///     BigUint::one(),
+    ///     1i64 << 40,
+    ///     53,
+    ///     RoundingMode::HalfEven,
+    /// );
+    /// assert!(huge.try_to_bigint_trunc().is_err());
+    /// ```
+    pub fn try_to_bigint_trunc(&self) -> OxiNumResult<BigInt> {
         // Non-finite BigFloat has no meaningful integer representation.
         // Return zero as a documented lossy fallback for NaN and ±Inf.
         if !self.is_finite() {
-            return BigInt::zero();
+            return Ok(BigInt::zero());
         }
         if self.is_zero() {
-            return BigInt::zero();
+            return Ok(BigInt::zero());
         }
         if self.exponent >= 0 {
             // No fractional bits: value is mantissa * 2^exponent (integer).
-            let mag = self.mantissa.shl_bits(self.exponent as u64);
-            return BigInt::from_parts(self.sign, mag);
+            let shift = self.exponent as u64;
+            let bits = self.mantissa.bit_length().saturating_add(shift);
+            if bits > MAX_EXACT_CONVERSION_BITS {
+                return Err(exact_conversion_overflow("BigFloat -> BigInt", bits));
+            }
+            let mag = self.mantissa.shl_bits(shift);
+            return Ok(BigInt::from_parts(self.sign, mag));
         }
-        // Shift right to drop the fractional part.
-        let shift = (-self.exponent) as u64;
+        // Shift right to drop the fractional part. Always shrinks, so there is
+        // no budget to enforce here.
+        // `unsigned_abs`, not `-self.exponent`: the exponent can legitimately
+        // reach `i64::MIN` because `round_to_precision_in_place` lowers it with
+        // `saturating_sub`, and negating `i64::MIN` overflows.
+        let shift = self.exponent.unsigned_abs();
         let mag = self.mantissa.shr_bits(shift);
         if mag.is_zero() {
-            BigInt::zero()
+            Ok(BigInt::zero())
         } else {
-            BigInt::from_parts(self.sign, mag)
+            Ok(BigInt::from_parts(self.sign, mag))
         }
     }
 
@@ -124,12 +211,25 @@ impl BigFloat {
     /// let y = BigFloat::from_f64(-3.7, 64).expect("-3.7");
     /// assert_eq!(y.to_bigint_floor(), BigInt::from(-4i64));
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Same budget as [`BigFloat::to_bigint_trunc`]. Use
+    /// [`BigFloat::try_to_bigint_floor`] for a non-panicking alternative.
     pub fn to_bigint_floor(&self) -> BigInt {
-        let t = self.to_bigint_trunc();
+        match self.try_to_bigint_floor() {
+            Ok(v) => v,
+            Err(e) => panic!("BigFloat::to_bigint_floor: {e}"),
+        }
+    }
+
+    /// Non-panicking [`BigFloat::to_bigint_floor`].
+    pub fn try_to_bigint_floor(&self) -> OxiNumResult<BigInt> {
+        let t = self.try_to_bigint_trunc()?;
         if self.sign == Sign::Negative && self.has_fractional_part() {
-            &t - &BigInt::one()
+            Ok(&t - &BigInt::one())
         } else {
-            t
+            Ok(t)
         }
     }
 
@@ -150,12 +250,25 @@ impl BigFloat {
     /// let y = BigFloat::from_f64(-3.7, 64).expect("-3.7");
     /// assert_eq!(y.to_bigint_ceil(), BigInt::from(-3i64));
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Same budget as [`BigFloat::to_bigint_trunc`]. Use
+    /// [`BigFloat::try_to_bigint_ceil`] for a non-panicking alternative.
     pub fn to_bigint_ceil(&self) -> BigInt {
-        let t = self.to_bigint_trunc();
+        match self.try_to_bigint_ceil() {
+            Ok(v) => v,
+            Err(e) => panic!("BigFloat::to_bigint_ceil: {e}"),
+        }
+    }
+
+    /// Non-panicking [`BigFloat::to_bigint_ceil`].
+    pub fn try_to_bigint_ceil(&self) -> OxiNumResult<BigInt> {
+        let t = self.try_to_bigint_trunc()?;
         if self.sign == Sign::Positive && self.has_fractional_part() {
-            &t + &BigInt::one()
+            Ok(&t + &BigInt::one())
         } else {
-            t
+            Ok(t)
         }
     }
 
@@ -177,21 +290,34 @@ impl BigFloat {
     /// let y = BigFloat::from_f64(-3.7, 64).expect("-3.7");
     /// assert_eq!(y.to_bigint_round(), BigInt::from(-4i64));
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Same budget as [`BigFloat::to_bigint_trunc`]. Use
+    /// [`BigFloat::try_to_bigint_round`] for a non-panicking alternative.
     pub fn to_bigint_round(&self) -> BigInt {
+        match self.try_to_bigint_round() {
+            Ok(v) => v,
+            Err(e) => panic!("BigFloat::to_bigint_round: {e}"),
+        }
+    }
+
+    /// Non-panicking [`BigFloat::to_bigint_round`].
+    pub fn try_to_bigint_round(&self) -> OxiNumResult<BigInt> {
         if !self.has_fractional_part() {
-            return self.to_bigint_trunc();
+            return self.try_to_bigint_trunc();
         }
         // If fractional part >= 1/2 (half or more), round away from zero.
         if self.half_exactly() || self.more_than_half() {
-            let t = self.to_bigint_trunc();
+            let t = self.try_to_bigint_trunc()?;
             if self.sign == Sign::Positive {
-                &t + &BigInt::one()
+                Ok(&t + &BigInt::one())
             } else {
-                &t - &BigInt::one()
+                Ok(&t - &BigInt::one())
             }
         } else {
             // Fractional part < 1/2: truncate toward zero.
-            self.to_bigint_trunc()
+            self.try_to_bigint_trunc()
         }
     }
 }
@@ -271,17 +397,38 @@ impl BigFloat {
             (fraction | (1u64 << 52), biased_exp - 1023 - 52)
         };
         let mantissa = BigUint::from_u64(mantissa_u64);
-        Ok(Self::from_parts(
-            sign,
-            mantissa,
-            unbiased_exp,
-            prec,
-            RoundingMode::HalfEven,
-        ))
+        // `try_from_parts`: an `f64` exponent spans only `[-1074, 1024]`, so
+        // the range check can never fire — taking the fallible path anyway
+        // keeps every externally-fed constructor on one code path and would
+        // surface, rather than saturate, any future change to the decoding.
+        Self::try_from_parts(sign, mantissa, unbiased_exp, prec, RoundingMode::HalfEven)
     }
 
-    /// Round to the nearest [`f64`] (ties-to-even). Values whose magnitudes
-    /// exceed `f64::MAX` saturate to ±∞, and underflows round to ±0.
+    /// Round to the nearest [`f64`] (ties-to-even), with IEEE-754 gradual
+    /// underflow. Values whose magnitudes exceed the `f64` overflow threshold
+    /// saturate to ±∞; values below half of `2^-1074` round to ±0.
+    ///
+    /// # Single rounding
+    ///
+    /// The conversion rounds **once**, straight from the exact stored value
+    /// `mantissa * 2^exponent` onto the `f64` grid — including the subnormal
+    /// grid, whose spacing is a fixed `2^-1074` rather than the 53
+    /// significant bits a normal carries. Rounding to 53 bits first and then
+    /// onto the subnormal grid would be a double rounding, and double
+    /// rounding is not merely imprecise: for a quotient landing in
+    /// `[2^-1023, 2^-1022)` it disagrees with the correctly-rounded result
+    /// about a quarter of the time, because the halfway points of the 52-bit
+    /// subnormal grid are exactly the points of the 53-bit normal grid.
+    ///
+    /// The value stored in a `BigFloat` may itself be the rounded result of a
+    /// previous operation, and re-rounding it here would double-round for the
+    /// same reason. That residue is removed by consulting the direction of
+    /// that previous rounding whenever this conversion lands on an exact tie:
+    /// the recorded direction says which side of the tie the un-rounded value
+    /// lay on, which is precisely the information an exact tie is missing. It
+    /// is the same device as MPFR's ternary value plus `mpfr_subnormalize`,
+    /// and it is what makes `a.div_ref(&b).to_f64()` agree with the `f64`
+    /// quotient bit for bit all the way down to `2^-1074`.
     ///
     /// # Examples
     ///
@@ -289,6 +436,19 @@ impl BigFloat {
     /// use oxinum_float::native::{BigFloat, RoundingMode};
     /// let one = BigFloat::from_i64(1, 53, RoundingMode::HalfEven);
     /// assert_eq!(one.to_f64(), 1.0);
+    ///
+    /// // Gradual underflow: 3 * 2^-1076 = 1.5 * 2^-1075 is below the smallest
+    /// // subnormal but above half of it, so it rounds up rather than to zero.
+    /// use oxinum_core::Sign;
+    /// use oxinum_int::native::BigUint;
+    /// let tiny = BigFloat::from_parts(
+    ///     Sign::Positive,
+    ///     BigUint::from_u64(3),
+    ///     -1076,
+    ///     53,
+    ///     RoundingMode::HalfEven,
+    /// );
+    /// assert_eq!(tiny.to_f64(), 5e-324);
     /// ```
     pub fn to_f64(&self) -> f64 {
         // Non-finite values must be handled before the is_zero() check, since
@@ -296,125 +456,150 @@ impl BigFloat {
         // subnormal path, producing incorrect finite results.
         match self.class {
             FloatClass::Nan => return f64::NAN,
-            FloatClass::Infinite => {
-                return if self.sign == Sign::Negative {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                };
-            }
+            FloatClass::Infinite => return signed_inf(self.sign == Sign::Negative),
             FloatClass::Finite => {}
         }
         if self.is_zero() {
+            // The canonical zero is unsigned; `from_f64` maps both ±0.0 onto
+            // it, so `+0.0` is the only faithful image back.
             return 0.0;
         }
-        // Pull out the magnitude of the mantissa and the exponent into a
-        // representation where the top bit is at position 52 (= number of
-        // fraction bits in an f64 normal).
+        let negative = self.sign == Sign::Negative;
         let bits = self.mantissa.bit_length();
-        // Effective binary exponent of the value: exponent + (bit_length - 1)
-        // is the position of the top bit relative to the value's "1.xxx" form.
-        let top_bit_exp = self.exponent.saturating_add(bits as i64 - 1);
-        // f64 normals have unbiased exponent in [-1022, 1023].
-        // f64 subnormals have effective top-bit exponent down to -1074.
+        // Position of the leading set bit: `2^top_bit_exp <= |x| < 2^(top_bit_exp+1)`.
+        // Evaluated in `i128`: the raw `exponent` can legitimately sit near
+        // `i64::MIN` (`round_to_precision_in_place` lowers it with
+        // `saturating_sub`), so the addition would overflow in `i64`.
+        let top_bit_exp = i128::from(self.exponent) + bits as i128 - 1;
+        // At or above 2^1024 nothing finite is left. The borderline case —
+        // `top_bit_exp == 1023` with a mantissa that rounds up to 2^1024 — is
+        // caught by the carry check further down, so the IEEE overflow
+        // threshold (2^1024 - 2^970) is honoured exactly rather than
+        // approximated by this cheap pre-filter.
         if top_bit_exp > 1023 {
-            return if self.sign == Sign::Negative {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
+            return signed_inf(negative);
         }
-        if top_bit_exp < -1074 {
-            return if self.sign == Sign::Negative {
-                -0.0
-            } else {
-                0.0
-            };
+        // Strictly below half the smallest subnormal there is nothing to round
+        // to. The general path below reaches the same answer; this is only a
+        // shortcut past a pointlessly wide shift.
+        if top_bit_exp < -1076 {
+            return signed_zero(negative);
         }
-        // Strategy: produce a 64-bit representation `m` where the leading 1
-        // is at position 52 (or below for subnormal), then assemble the f64.
-        //
-        // Step 1: Normalize the mantissa into a `desired`-bit integer with
-        // round-to-nearest-even. The target precision for the f64 mantissa
-        // is `desired_mantissa_bits`:
-        //   - normal:    53 bits (top bit at position 52, then we strip the
-        //                implicit leading 1).
-        //   - subnormal: `top_bit_exp + 1075` bits — the integer mantissa
-        //                IS the stored fraction.
-        let desired_mantissa_bits: i64 = if top_bit_exp >= -1022 {
-            53
+        // `q` is the binary exponent of the target grid. An `f64` is `n * 2^q`
+        // with `n` a 53-bit integer for normals; subnormals share the single
+        // grid `q == -1074` with `n < 2^52`. Clamping `q` at `-1074` is
+        // precisely what makes the underflow *gradual* — without the clamp the
+        // grid would keep refining below `f64::MIN_POSITIVE` and the value
+        // would be encoded at a resolution the format does not have.
+        let q = if top_bit_exp - 52 > -1074 {
+            top_bit_exp - 52
         } else {
-            // top_bit_exp in [-1074, -1023] => 1..=52 bits.
-            top_bit_exp + 1075
+            -1074
         };
-        let desired = desired_mantissa_bits as u64;
-        let mut tmp = self.clone();
-        // Round to `desired` bits (HalfEven).
-        tmp.round_to_precision_in_place(desired as u32, RoundingMode::HalfEven);
-        // After rounding, the carry-over case can promote a subnormal to
-        // the smallest normal. We re-derive `new_top` from the rounded
-        // mantissa and re-encode in the appropriate branch.
-        if tmp.is_zero() {
-            return if self.sign == Sign::Negative {
-                -0.0
-            } else {
-                0.0
-            };
-        }
-        let new_bits = tmp.mantissa.bit_length();
-        let new_top = tmp.exponent.saturating_add(new_bits as i64 - 1);
-        if new_top > 1023 {
-            return if self.sign == Sign::Negative {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
-        }
-        let mantissa_full = match tmp.mantissa.to_u64() {
-            Some(m) => m,
-            None => {
-                return if self.sign == Sign::Negative {
-                    f64::NEG_INFINITY
+        // Rounding the magnitude onto that grid is rounding `mantissa /
+        // 2^shift` to an integer, ties to even.
+        let shift = q - i128::from(self.exponent);
+        let mut n: u64 = if shift <= 0 {
+            // The grid is finer than the stored value: exact, no rounding.
+            // `-shift` is at most `53 - bits`, so the widened mantissa still
+            // fits inside 53 bits.
+            let widen = u64::try_from(-shift).unwrap_or(u64::MAX);
+            biguint_to_u64_saturating(&self.mantissa.shl_bits(widen))
+        } else {
+            // `shift` is bounded by `971 + 2^63`, so the narrowing always
+            // succeeds; `u64::MAX` is a total fallback, and `shr_bits` /
+            // `test_bit` both answer with 0 / false past the mantissa's width.
+            let drop = u64::try_from(shift).unwrap_or(u64::MAX);
+            let truncated = biguint_to_u64_saturating(&self.mantissa.shr_bits(drop));
+            let guard = self.mantissa.test_bit(drop - 1);
+            let sticky = drop >= 2 && self.mantissa.trailing_zeros() < drop - 1;
+            // Round half to even — except that `guard && !sticky` is only an
+            // exact tie against the *stored* value. If the stored value is
+            // itself a rounded approximation, the direction it was rounded in
+            // says which side of this tie the un-rounded value lay on, and
+            // that beats the ties-to-even convention: it is the true answer
+            // rather than a coin flip. Without it, a correctly-rounded
+            // division whose quotient lands in `[2^-1023, 2^-1022)` disagrees
+            // with the correctly-rounded `f64` quotient roughly a quarter of
+            // the time, because the halfway points of that subnormal grid are
+            // exactly the points of the 53-bit normal grid.
+            let round_up = guard
+                && if sticky {
+                    true
                 } else {
-                    f64::INFINITY
+                    match self.round_dir {
+                        // Stored magnitude sits above the exact one, so the
+                        // exact value is below this tie: round down.
+                        RoundDirection::Up => false,
+                        // Symmetrically, below the stored value means above
+                        // the tie.
+                        RoundDirection::Down => true,
+                        // A genuine tie: ties-to-even.
+                        RoundDirection::Unknown => truncated & 1 == 1,
+                    }
                 };
-            }
+            // `saturating_add`: `truncated` is provably below `2^53` here, so
+            // the carry cannot overflow — but a total conversion should not
+            // acquire a debug-only panic on a branch it can never take.
+            truncated.saturating_add(u64::from(round_up))
         };
-        let sign_bit: u64 = if self.sign == Sign::Negative { 1 } else { 0 };
-        if new_top >= -1022 {
-            // Normal. mantissa_full has 53 bits; top bit is the implicit 1,
-            // which we strip away.
-            let biased_exp = (new_top + 1023) as u64;
-            let fraction = mantissa_full & ((1u64 << 52) - 1);
-            let bits_out = (sign_bit << 63) | (biased_exp << 52) | fraction;
-            f64::from_bits(bits_out)
-        } else {
-            // Subnormal.  A subnormal f64 stores the value as  `fraction * 2^-1074`
-            // where `fraction` is the raw 52-bit significand integer.  After
-            // rounding, the rounded mantissa has value
-            //   `mantissa_full * 2^(new_top - (new_bits as i64 - 1))`
-            // Setting that equal to `fraction * 2^-1074` gives:
-            //   fraction = mantissa_full << (new_top - (new_bits as i64 - 1) + 1074)
-            //
-            // When no carry occurred the shift is 0 and `fraction == mantissa_full`.
-            // When rounding carries up (e.g., 1.8 * 2^-1074 → 1 * 2^-1073),
-            // new_top rises by 1 and the shift is 1, so fraction == mantissa_full << 1.
-            let shift = new_top - (new_bits as i64 - 1) + 1074;
-            // shift is in [0, 1] for well-formed subnormal inputs; guard with
-            // a saturating clamp to avoid UB in case of any edge case.
-            let fraction = if shift <= 0 {
-                mantissa_full
-            } else if shift < 52 {
-                mantissa_full << shift as u64
-            } else {
-                // Overflow into normal territory — shouldn't happen after the
-                // new_top >= -1022 guard above, but be defensive.
-                mantissa_full
-            };
-            let fraction = fraction & ((1u64 << 52) - 1);
-            let bits_out = (sign_bit << 63) | fraction;
-            f64::from_bits(bits_out)
+        if n == 0 {
+            return signed_zero(negative);
         }
+        // A round-up can carry out of the 53-bit window (`0b1…1` → `0b10…0`).
+        // Re-normalizing costs one grid step; overflow past `f64::MAX` is then
+        // caught by the exponent check below, which is what implements the
+        // IEEE threshold of `2^1024 - 2^970` rather than `f64::MAX` itself.
+        let mut q = q;
+        if n == 1u64 << 53 {
+            n >>= 1;
+            q += 1;
+        }
+        let sign_bit = u64::from(negative);
+        if n >= 1u64 << 52 {
+            // Normal: `n` spans 53 bits and its top bit is the implicit one.
+            let unbiased = q + 52;
+            if unbiased > 1023 {
+                return signed_inf(negative);
+            }
+            let biased = (unbiased + 1023) as u64;
+            let fraction = n & ((1u64 << 52) - 1);
+            f64::from_bits((sign_bit << 63) | (biased << 52) | fraction)
+        } else {
+            // Subnormal: the grid clamp forced `q == -1074`, which makes `n`
+            // the stored 52-bit fraction itself with a zero biased exponent.
+            debug_assert_eq!(q, -1074, "sub-2^52 significand outside the subnormal grid");
+            f64::from_bits((sign_bit << 63) | n)
+        }
+    }
+}
+
+/// `BigUint` → `u64`, saturating instead of panicking.
+///
+/// Every call site in [`BigFloat::to_f64`] has already bounded the value below
+/// `2^53`, so the saturation is unreachable; it exists so the conversion stays
+/// total without an `expect`.
+fn biguint_to_u64_saturating(n: &BigUint) -> u64 {
+    n.to_u64().unwrap_or(u64::MAX)
+}
+
+/// `±0.0`, selected by a "is negative" flag.
+#[inline]
+fn signed_zero(negative: bool) -> f64 {
+    if negative {
+        -0.0
+    } else {
+        0.0
+    }
+}
+
+/// `±∞`, selected by a "is negative" flag.
+#[inline]
+fn signed_inf(negative: bool) -> f64 {
+    if negative {
+        f64::NEG_INFINITY
+    } else {
+        f64::INFINITY
     }
 }
 

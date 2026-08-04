@@ -152,7 +152,10 @@ fn mod_reduce_signed(x: i64, m: &BigUint) -> BigUint {
         if rem.is_zero() {
             BigUint::zero()
         } else {
-            m.checked_sub(&rem).unwrap_or_else(BigUint::zero)
+            // `rem` is the remainder of `divrem(bx, m)`, so `rem < m` always;
+            // combined with the `rem.is_zero()` check above, `0 < rem < m`.
+            m.checked_sub(&rem)
+                .expect("mod_reduce_signed invariant: rem < m (remainder of division by m)")
         }
     }
 }
@@ -169,7 +172,9 @@ fn mod_reduce_i128(x: i128, m: &BigUint) -> BigUint {
         if rem.is_zero() {
             BigUint::zero()
         } else {
-            m.checked_sub(&rem).unwrap_or_else(BigUint::zero)
+            // Same invariant as `mod_reduce_signed`: rem < m by construction.
+            m.checked_sub(&rem)
+                .expect("mod_reduce_i128 invariant: rem < m (remainder of division by m)")
         }
     }
 }
@@ -184,16 +189,23 @@ fn mod_reduce_u64(x: u64, m: &BigUint) -> BigUint {
 /// `(a - b) mod m` where a, b are already in [0, m).
 fn modsub(a: &BigUint, b: &BigUint, m: &BigUint) -> BigUint {
     if a >= b {
-        let r = a.checked_sub(b).unwrap_or_else(BigUint::zero);
+        let r = a
+            .checked_sub(b)
+            .expect("modsub invariant: a >= b in this branch ensures non-negative subtraction");
         let (_, rem) = divrem(&r, m);
         rem
     } else {
         // a < b: result = (a + m - b) mod m = m - (b - a)
-        let diff = b.checked_sub(a).unwrap_or_else(BigUint::zero);
+        let diff = b
+            .checked_sub(a)
+            .expect("modsub invariant: a < b in this branch ensures b - a is non-negative");
         if diff.is_zero() {
             return BigUint::zero();
         }
-        m.checked_sub(&diff).unwrap_or_else(BigUint::zero)
+        // a, b are both in [0, m) (function precondition), so
+        // diff = b - a <= b < m.
+        m.checked_sub(&diff)
+            .expect("modsub invariant: diff = b - a < m (b < m by precondition)")
     }
 }
 
@@ -202,7 +214,8 @@ fn modsub(a: &BigUint, b: &BigUint, m: &BigUint) -> BigUint {
 fn mod_add(a: &BigUint, b: &BigUint, m: &BigUint) -> BigUint {
     let sum = BigUint::add_ref(a, b);
     if &sum >= m {
-        sum.checked_sub(m).unwrap_or_else(BigUint::zero)
+        sum.checked_sub(m)
+            .expect("mod_add invariant: sum >= m in this branch ensures non-negative subtraction")
     } else {
         sum
     }

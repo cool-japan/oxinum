@@ -51,16 +51,28 @@ impl BigFloat {
                 // lhs_mag corresponds to `self` and rhs_mag to `other`.
                 if lhs_mag >= rhs_mag {
                     // |self| >= |other| -> sign of self.
-                    let diff = lhs_mag.checked_sub(&rhs_mag).unwrap_or_else(BigUint::zero);
+                    let diff = lhs_mag.checked_sub(&rhs_mag).expect(
+                        "add/sub invariant: lhs_mag >= rhs_mag in this branch ensures \
+                         non-negative subtraction",
+                    );
                     (self.sign, diff)
                 } else {
-                    let diff = rhs_mag.checked_sub(&lhs_mag).unwrap_or_else(BigUint::zero);
+                    let diff = rhs_mag.checked_sub(&lhs_mag).expect(
+                        "add/sub invariant: lhs_mag < rhs_mag in this branch ensures rhs_mag > \
+                         lhs_mag",
+                    );
                     (other.sign, diff)
                 }
             }
         };
 
         // Step 3: Land back at the canonical form at target precision.
+        // `from_parts` (saturating), not `try_from_parts`: `add_ref_with_mode`
+        // and the `Add`/`Sub` operators built on it are total functions with no
+        // `Result` to carry an error. A sum can leave the exponent range only
+        // when an operand already sits within one bit of `EMAX`, in which case
+        // the documented saturation of `BigFloat::from_parts` applies. Callers
+        // that must detect the condition can compare `ilogb()` against `EMAX`.
         BigFloat::from_parts(out_sign, out_mag, common_exp, target_prec, mode)
     }
 

@@ -285,7 +285,10 @@ impl MontgomeryContext {
 
         // Step 4: conditional subtraction to bring t into [0, m).
         if t >= self.m {
-            t = t.checked_sub(&self.m).unwrap_or_else(BigUint::zero);
+            t = t.checked_sub(&self.m).expect(
+                "Montgomery reduction invariant: t >= self.m in this branch ensures \
+                 non-negative subtraction",
+            );
         }
 
         t

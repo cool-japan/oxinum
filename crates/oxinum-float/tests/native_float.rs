@@ -651,14 +651,12 @@ fn cross_val_mul_200_random_pairs() {
                 if !expected.is_finite() || expected == 0.0 {
                     return Ok(());
                 }
-                // Skip subnormal results: BigFloat computes at 53-bit precision
-                // and rounds to fewer bits for the subnormal f64 representation
-                // (double rounding), which can yield a 1-ULP difference vs.
-                // native f64's single-pass IEEE-754 rounding.  Subnormal
-                // arithmetic is inherently platform-dependent at this boundary.
-                if expected.abs() < f64::MIN_POSITIVE {
-                    return Ok(());
-                }
+                // Subnormal results are *not* skipped. They used to be, on the
+                // theory that rounding to 53 bits and then onto the subnormal
+                // grid is an unavoidable double rounding — but the second
+                // rounding now consults the direction of the first, so the
+                // result matches native f64's single-pass IEEE-754 rounding
+                // bit for bit. See `tests/subnormal_rounding.rs`.
                 let a = BigFloat::from_f64(x, 53).expect("finite");
                 let b = BigFloat::from_f64(y, 53).expect("finite");
                 let p = &a * &b;
@@ -837,6 +835,218 @@ fn div_correctly_rounds_regression_1ulp() {
         q.to_f64(),
         expected
     );
+}
+
+/// Run one frozen `(dividend, divisor, quotient)` triple, all as raw `f64`
+/// bit patterns.
+///
+/// Bit patterns rather than decimal literals: at the subnormal boundary the
+/// shortest round-tripping decimal form of two adjacent values differs in its
+/// last digit, which makes a decimal seed both unreadable and fragile. The
+/// expected quotient is asserted against the hardware divider first, so the
+/// frozen constant is checked rather than trusted.
+fn assert_div_matches_ieee(x_bits: u64, y_bits: u64, expected_bits: u64) {
+    let x = f64::from_bits(x_bits);
+    let y = f64::from_bits(y_bits);
+    let expected = f64::from_bits(expected_bits);
+    assert_eq!(
+        (x / y).to_bits(),
+        expected_bits,
+        "frozen expectation disagrees with the hardware divider for {x:e} / {y:e}"
+    );
+    let q = BigFloat::from_f64(x, 53)
+        .expect("finite")
+        .div_ref(&BigFloat::from_f64(y, 53).expect("finite"))
+        .expect("nonzero divisor");
+    assert_eq!(
+        q.to_f64().to_bits(),
+        expected_bits,
+        "div {x:e} / {y:e}: BigFloat gave {} ({:#x}), expected {expected:e} ({expected_bits:#x})",
+        q.to_f64(),
+        q.to_f64().to_bits(),
+    );
+}
+
+/// Regression: `to_f64` flushed every magnitude below `2^-1074` straight to
+/// zero instead of rounding it onto the subnormal grid.
+///
+/// A quotient of `1.4809… * 2^-1075` sits below the smallest subnormal but
+/// *above half* of it, so round-to-nearest carries it up to `2^-1074`; the old
+/// early return answered `0.0`. IEEE 754 calls this gradual underflow, and
+/// skipping it is a whole-value error, not a 1-ULP one.
+///
+/// The first pair is the one `cross_val_div_100_random_pairs` caught — that
+/// test fails on a *different* pair each run and proptest persisted no
+/// regression file, which is why the seeds are frozen here by hand.
+#[test]
+fn div_gradual_underflow_rounds_up_to_min_subnormal() {
+    // `5e-324` is `2^-1074`, the smallest positive f64.
+    const MIN_SUBNORMAL_BITS: u64 = 0x1;
+    // (dividend, divisor) — every one produced `0.0` before the fix.
+    const CASES: &[(u64, u64)] = &[
+        // 1.2094606113696943e-164 / 3.306044268249997e159 — from proptest.
+        (0x1de6_4992_d938_4fb4, 0x610e_1980_5eb8_8785),
+        // 2.005355950277463e-204 / 4.474074939264988e119.
+        (0x15a4_1e9b_9a8a_c1da, 0x58c6_2d78_9286_e2d9),
+        // 6.106742822090827e-223 / 2.2156608577612968e101.
+        (0x11cc_414c_5bd0_f0d7, 0x54f9_5321_20ad_84f6),
+        // 3.5856784388691428e-273 / 9.618307001928684e50.
+        (0x075f_093f_06fa_10df, 0x4a84_90e3_e214_333e),
+    ];
+    for &(x_bits, y_bits) in CASES {
+        assert_div_matches_ieee(x_bits, y_bits, MIN_SUBNORMAL_BITS);
+    }
+}
+
+/// Regression: division rounded twice — once to the 53-bit working precision
+/// and again onto the 52-bit subnormal grid — and the second rounding met an
+/// exact tie the true quotient never sat on.
+///
+/// For a quotient in `[2^-1023, 2^-1022)` the halfway points of the subnormal
+/// grid *are* the points of the 53-bit normal grid, so the first rounding
+/// lands on one about half the time and ties-to-even then guesses wrong about
+/// half of those — a 1-ULP error in roughly a quarter of that octave.
+///
+/// Worked example, the first pair below: the exact quotient is
+/// `4084013600346416.5… * 2^-1074`, just above the halfway point
+/// `8168027200692833 * 2^-1075`. Rounding to 53 bits lands exactly *on* that
+/// halfway point; ties-to-even then picks the even neighbour
+/// `4084013600346416`, while the correctly-rounded answer is
+/// `4084013600346417`.
+#[test]
+fn div_subnormal_double_rounding_matches_single_rounding() {
+    // (dividend, divisor, correctly-rounded quotient).
+    const CASES: &[(u64, u64, u64)] = &[
+        (
+            0x20eb_1331_5f29_59b1,
+            0x60cd_db4b_5273_4742,
+            0x000e_8263_83e8_1131,
+        ),
+        (
+            0x1156_efb1_743d_ffc2,
+            0x514b_ac10_cf28_34bd,
+            0x0006_a180_f221_c9e1,
+        ),
+        (
+            0x0801_1654_a424_67db,
+            0x47fa_84c8_fb26_b9d4,
+            0x0005_279f_318f_9b49,
+        ),
+        (
+            0x20bf_dd7a_2dd5_892b,
+            0x60c3_2263_0c3b_08f9,
+            0x0003_54a7_616f_52a5,
+        ),
+        (
+            0x22ce_17b2_46c2_2710,
+            0x62c4_039c_1898_675e,
+            0x0006_03a7_5df3_75fb,
+        ),
+        (
+            0x0525_ad00_7ed2_1037,
+            0x450c_d8c5_3b03_59d7,
+            0x000c_05c8_231b_7a83,
+        ),
+    ];
+    for &(x_bits, y_bits, expected_bits) in CASES {
+        assert_div_matches_ieee(x_bits, y_bits, expected_bits);
+    }
+}
+
+/// Regression: the same double rounding, met in the *normal* range.
+///
+/// Dividing at precision 54 and converting to `f64` narrows by a single bit,
+/// so a quotient with its low bit set sits exactly on a 53-bit halfway point —
+/// the subnormal grid is not needed to reproduce the defect, and these cases
+/// prove the fix is a property of the conversion rather than of the underflow
+/// path.
+#[test]
+fn div_normal_range_double_rounding_matches_single_rounding() {
+    const CASES: &[(u64, u64, u64)] = &[
+        (
+            0x7d83_e748_f2c8_309b,
+            0x582f_8286_1b46_e63a,
+            0x6544_368b_0079_2dbf,
+        ),
+        (
+            0x4d69_70a2_6b74_7967,
+            0x6cd5_3c97_0d7a_3875,
+            0x2083_2ab4_d0eb_c722,
+        ),
+        (
+            0x5c90_ccf4_1fad_080f,
+            0x62bb_283c_fe2e_a1ff,
+            0x39c3_cbec_6dac_0662,
+        ),
+        (
+            0x6a25_8763_b680_30b6,
+            0x5e5d_cdbf_4d18_cd77,
+            0x4bb7_1d89_2be0_6a81,
+        ),
+        (
+            0x478d_286a_ce05_510d,
+            0x4057_1090_4132_b8ef,
+            0x4724_3a12_5813_8d3c,
+        ),
+        (
+            0x470f_6681_76be_065e,
+            0x4684_c0f4_60fd_3df2,
+            0x4078_3540_8dcd_cf3d,
+        ),
+    ];
+    for &(x_bits, y_bits, expected_bits) in CASES {
+        let x = f64::from_bits(x_bits);
+        let y = f64::from_bits(y_bits);
+        assert_eq!(
+            (x / y).to_bits(),
+            expected_bits,
+            "frozen expectation disagrees with the hardware divider"
+        );
+        let q = BigFloat::from_f64(x, 54)
+            .expect("finite")
+            .div_ref(&BigFloat::from_f64(y, 54).expect("finite"))
+            .expect("nonzero divisor");
+        assert_eq!(
+            q.to_f64().to_bits(),
+            expected_bits,
+            "54-bit div {x:e} / {y:e} double-rounded on the way to f64"
+        );
+    }
+}
+
+/// Regression: the quotient shift was sized against the *target* precision
+/// alone, so a divisor far wider than the dividend produced a quotient with
+/// fewer bits than the target — `round_to_precision_in_place` then zero-padded
+/// it instead of rounding, freezing the forced sticky bit into the value.
+///
+/// `1` at precision 8 over `3` at precision 53 came back as
+/// `0.33333587646484375`: seventeen correct bits in a fifty-three bit result.
+/// Every pre-existing division test used equal precisions, which is why this
+/// survived.
+#[test]
+fn div_narrow_dividend_wide_divisor_keeps_full_precision() {
+    for (p_num, p_den) in [(8u32, 53u32), (4, 200), (53, 200), (1, 64), (200, 53)] {
+        let a = BigFloat::from_i64(1, p_num, RoundingMode::HalfEven);
+        let b = BigFloat::from_i64(3, p_den, RoundingMode::HalfEven);
+        let q = a.div_ref(&b).expect("nonzero");
+        let target = p_num.max(p_den);
+        assert_eq!(
+            q.precision(),
+            target,
+            "precision propagation at {p_num}/{p_den}"
+        );
+        assert_eq!(
+            q.mantissa().bit_length(),
+            u64::from(target),
+            "mantissa must be normalized to the full target width at {p_num}/{p_den}",
+        );
+        // At any precision >= 53 the leading 53 bits agree with the f64 third.
+        assert_eq!(
+            q.to_f64(),
+            1.0_f64 / 3.0,
+            "1/3 at precisions ({p_num}, {p_den}) lost significance",
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

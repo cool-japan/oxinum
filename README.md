@@ -9,7 +9,7 @@ OxiNum replaces `rug` / GMP / MPFR with a 100 % Pure Rust, Apache-2.0
 licensed implementation built on top of the [`dashu`](https://crates.io/crates/dashu)
 family of crates, augmented with a fully native Pure-Rust arithmetic core.
 
-**Version 0.1.3 — work in progress**
+**Version 0.1.4 — work in progress**
 
 ---
 
@@ -41,7 +41,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-oxinum = "0.1.3"
+oxinum = "0.1.4"
 ```
 
 ### Integer arithmetic
@@ -88,15 +88,15 @@ println!("{pi}");
 ### Native high-precision floats
 
 ```rust
-use oxinum_float::native::{BigFloat, RoundingMode, pi, e_const};
+use oxinum_float::native::{BigFloat, RoundingMode, pi};
 
 // 200-bit precision π via binary splitting
-let pi_200 = pi(200, RoundingMode::HalfEven);
+let pi_200 = pi(200).expect("pi at 200 bits");
 
 // Transcendental functions
-let x = BigFloat::from_f64(0.5, 64, RoundingMode::HalfEven).unwrap();
-let sin_x = x.sin(64, RoundingMode::HalfEven);
-let cos_x = x.cos(64, RoundingMode::HalfEven);
+let x = BigFloat::from_f64(0.5, 64).expect("0.5 is finite");
+let sin_x = x.sin(64, RoundingMode::HalfEven).expect("sin(0.5)");
+let cos_x = x.cos(64, RoundingMode::HalfEven).expect("cos(0.5)");
 ```
 
 ### Decimal floats
@@ -170,10 +170,12 @@ assert_eq!(z.norm_sqr().to_f64(), 25.0); // |3 + 4i|^2 = 25
 | `serde`      | no      | Serde serialize/deserialize for all native types     |
 | `num-traits` | no      | `num-traits` compatibility (Zero, One, Signed, etc.) |
 | `rand`       | no      | Random number generation via `rand` crate            |
+| `parallel`   | no      | `oxinum-float`: rayon-parallelized binary splitting (`rayon::join`) |
+| `simd`       | no      | `oxinum-int`: nightly `core::simd` bitwise/shift kernels, silent scalar fallback on stable |
 
 ---
 
-## Implementation status (v0.1.3)
+## Implementation status (v0.1.4)
 
 ### oxinum-core
 - [x] `OxiNumTrait`, `OxiSigned`, `OxiNumError` / `OxiNumResult`
@@ -206,6 +208,9 @@ assert_eq!(z.norm_sqr().to_f64(), 25.0); // |3 + 4i|^2 = 25
   - [x] High-precision constants: π, e, ln 2 (binary-splitting / AGM)
   - [x] `FloatContext` builder pattern for precision management
   - [x] `total_cmp` for sort-stable total order
+  - [x] Enforced exponent range `EMIN..=EMAX` (`±2^40` of binary magnitude,
+        reported by `ilogb()`): `try_from_parts` rejects out-of-range parts,
+        `from_parts` saturates to the bound, `from_hex_float` rejects
 - [x] serde, num-traits features
 
 ### oxinum-rational
@@ -235,10 +240,17 @@ assert_eq!(z.norm_sqr().to_f64(), 25.0); // |3 + 4i|^2 = 25
 - [x] Examples: `high_precision_pi`, `exact_rational_linear_solve`
 
 ### Quality
-- [x] 1749 tests across the workspace, 0 failed, 0 skipped (v0.1.3: fixed `prop_gcd_lehmer_matches_dashu` / `prop_gcd_lehmer_matches_binary` to use non-zero inputs; v0.1.2: `prop_asin`/`prop_atanh` timeout fixed)
-- [x] Zero clippy warnings (`-D warnings`, all-targets, all-features)
+- [x] Full workspace test suite green under both default features and `--all-features`
+  (`cargo nextest run`), 0 failed, 0 skipped — run `cargo nextest run --workspace
+  --all-features` for the current exact count rather than trusting a number pinned
+  here, since it drifts with every new regression test (v0.1.4: added regression
+  suites for the BigFloat rem/align/unbounded-shift/EMIN-EMAX fixes plus a 1024-case
+  `oxinum::parse` fuzz harness; v0.1.3: fixed `prop_gcd_lehmer_matches_dashu` /
+  `prop_gcd_lehmer_matches_binary` to use non-zero inputs; v0.1.2: `prop_asin`/`prop_atanh`
+  timeout fixed)
+- [x] Zero clippy warnings (`-D warnings`, all-targets, all-features), enforced via `clippy.toml` (`msrv = "1.80"`, matching `rust-version`)
 - [x] Zero rustdoc warnings
-- [x] `cargo fmt` clean
+- [x] `cargo fmt` clean, pinned via `rustfmt.toml`
 - [x] `deny.toml` banning GMP/MPFR/rug crates tree-wide
 - [x] `Dockerfile.ffi-audit` + `scripts/ffi-audit.sh` — FFI-free verification
 - [x] Criterion benchmark harnesses for mul/div/factorial/primality/transcendentals/complex
