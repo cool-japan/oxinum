@@ -1,6 +1,6 @@
 # OxiNum Project TODO
 
-## Status — v0.1.4
+## Status — v0.1.5
 
 Full native Pure-Rust implementation delivered (~30 000 lines Rust; run `cargo nextest run --workspace --all-features` for the current exact test count rather than trusting a number pinned here, since it drifts with every new regression test — 1,695 default-features / 1,834 all-features + 219 doctests as of 2026-08-06; zero warnings, FFI-audit clean). OxiNum provides: native BigUint/BigInt (schoolbook/Karatsuba/Toom-3/Knuth-D/BPSW), native BigFloat (sqrt/exp/ln/trig/constants via binary-splitting), native BigRational (continued fractions, best-approximation), arbitrary-precision complex (`oxinum-complex`: `CBig` over `DBig` and native `BigComplex` over `BigFloat`), and a unified facade with prelude/constants/convert/parse. The `dashu-*` crate family remains the production backend; native types coexist and are fully validated against dashu via cross-validation.
 
