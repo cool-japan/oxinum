@@ -9,7 +9,7 @@ OxiNum replaces `rug` / GMP / MPFR with a 100 % Pure Rust, Apache-2.0
 licensed implementation built on top of the [`dashu`](https://crates.io/crates/dashu)
 family of crates, augmented with a fully native Pure-Rust arithmetic core.
 
-**Version 0.1.4 — work in progress**
+**Version 0.1.4**
 
 ---
 
