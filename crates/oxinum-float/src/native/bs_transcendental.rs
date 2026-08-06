@@ -15,7 +15,7 @@
 //!
 //! After binary splitting over `n` terms, `result = split.t / (split.q · split.b)`.
 
-use oxinum_core::{OxiNumResult, Sign};
+use oxinum_core::{OxiNumError, OxiNumResult, Sign};
 use oxinum_int::native::{BigInt, BigUint};
 
 use super::binary_splitting::{binary_split, BSSeries, BSSplit};
@@ -34,6 +34,10 @@ pub(crate) const BS_THRESHOLD_BITS: u32 = 512;
 // ---------------------------------------------------------------------------
 
 /// Convert a `BigInt` to `BigFloat` at `prec` bits with rounding mode `mode`.
+///
+/// `from_parts` with `exponent == 0` cannot saturate: the magnitude is the
+/// integer's own bit length, and an integer wide enough to exceed `EMAX` would
+/// need 137 GB of memory to exist in the first place.
 fn bigfloat_from_bigint(n: &BigInt, prec: u32, mode: RoundingMode) -> BigFloat {
     if n.is_zero() {
         return BigFloat::zero(prec);
@@ -97,22 +101,78 @@ pub(crate) fn term_count_trig(target_bits: u32) -> u64 {
 /// Given `y = sign * mantissa * 2^e`:
 /// * if `e ≥ 0`: `p = sign * (mantissa << e)`,  `q = 1`
 /// * if `e < 0`: `p = sign * mantissa`,  `q = 2^(-e)`
-fn split_arg(y: &BigFloat) -> (BigInt, BigInt) {
+///
+/// # Unbounded-allocation guard
+///
+/// Both branches materialize a `|e|`-bit shift, and `e` is a free `i64`:
+/// `BigFloat::from_parts` imposes no EMAX and `BigFloat::from_hex_float`
+/// parses the `p` exponent straight out of an untrusted string. A value such
+/// as `1 × 2^-1_000_000_000` therefore used to request a 10^9-bit denominator
+/// here (and an exponent near `i64::MIN` aborted outright). `max_shift_bits`
+/// caps both directions and returns a typed error instead.
+///
+/// Callers must screen out negligible arguments (see [`arg_is_negligible`])
+/// *before* calling; with that screen in place the cap is never reached for
+/// any argument the series path can legitimately be asked to evaluate.
+fn split_arg(y: &BigFloat, max_shift_bits: u64) -> OxiNumResult<(BigInt, BigInt)> {
     let m = y.mantissa().clone();
     let sign = y.sign();
     let e = y.exponent();
+    // `unsigned_abs` (not `-e`) — `e` can legitimately be `i64::MIN` because
+    // `round_to_precision_in_place` lowers the exponent with `saturating_sub`.
+    let shift = e.unsigned_abs();
+    if shift > max_shift_bits {
+        return Err(OxiNumError::Precision(
+            "binary splitting: argument exponent out of range for exact \
+             rational lifting"
+                .into(),
+        ));
+    }
     if e >= 0 {
-        let shifted = m.shl_bits(e as u64);
+        let shifted = m.shl_bits(shift);
         let p = BigInt::from_parts(sign, shifted);
         let q = BigInt::one();
-        (p, q)
+        Ok((p, q))
     } else {
         let p = BigInt::from_parts(sign, m);
-        let neg_e = (-e) as u64;
-        let q_mag = BigUint::one().shl_bits(neg_e);
+        let q_mag = BigUint::one().shl_bits(shift);
         let q = BigInt::from_parts(Sign::Positive, q_mag);
-        (p, q)
+        Ok((p, q))
     }
+}
+
+/// Widest exact-rational lifting `split_arg` will perform for a given working
+/// precision, in bits. Generous enough that no argument surviving
+/// [`arg_is_negligible`] can trip it, small enough that a hostile exponent
+/// cannot drive an unbounded allocation.
+fn max_split_shift(y: &BigFloat, work_prec: u32) -> u64 {
+    y.mantissa()
+        .bit_length()
+        .saturating_add(u64::from(work_prec))
+        .saturating_add(SPLIT_ARG_GUARD_BITS)
+}
+
+/// Slack (in bits) added on top of `work_prec` before an argument counts as
+/// negligible, and on top of the mantissa width before `split_arg` refuses.
+const SPLIT_ARG_GUARD_BITS: u64 = 64;
+
+/// Returns `true` when `|y| < 2^-(work_prec + 3)`, i.e. `y` is so far below the
+/// working-precision ULP of 1 that every series evaluated here collapses to its
+/// first one or two terms.
+///
+/// This is both a correctness shortcut and the screen that keeps `split_arg`'s
+/// denominator bounded: for a non-negligible `y`, `-e ≤ bit_length(m) +
+/// work_prec + 4`, so the lifting is proportional to the requested precision
+/// rather than to a caller-supplied exponent.
+fn arg_is_negligible(y: &BigFloat, work_prec: u32) -> bool {
+    if y.is_zero() || !y.is_finite() {
+        return false;
+    }
+    // Binary magnitude of the leading bit: |y| ∈ [2^top, 2^(top+1)).
+    let bits = y.mantissa().bit_length() as i64;
+    let top = y.exponent().saturating_add(bits.saturating_sub(1));
+    let threshold = -(i64::from(work_prec).saturating_add(3));
+    top < threshold
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +277,16 @@ pub(crate) fn exp_bs(y: &BigFloat, work_prec: u32, mode: RoundingMode) -> OxiNum
     if y.is_zero() {
         return Ok(BigFloat::from_i64(1, work_prec, mode));
     }
-    let (p, q) = split_arg(y);
+    if arg_is_negligible(y, work_prec) {
+        // |y| < 2^-(work_prec+3), so exp(y) = 1 + y + y²/2 + … and the y²/2
+        // tail is below 2^-(2·work_prec), far under half a ULP of the sum.
+        // `1 + y` is therefore the correctly-rounded result in every rounding
+        // mode, and the (capped) add reaches it without lifting `y` to an
+        // exact rational whose denominator is 2^|exponent| bits wide.
+        let one = BigFloat::from_i64(1, work_prec, mode);
+        return Ok(one.add_ref_with_mode(y, mode));
+    }
+    let (p, q) = split_arg(y, max_split_shift(y, work_prec))?;
     let n = term_count_exp(work_prec);
     let split = binary_split(&ExpSeries { p, q }, 0, n);
     let s = reconstruct(split, work_prec, mode)?;
@@ -237,7 +306,52 @@ pub(crate) fn sincos_bs(
         let cos_val = BigFloat::from_i64(1, work_prec, mode);
         return Ok((sin_val, cos_val));
     }
-    let (p, q) = split_arg(u);
+    if arg_is_negligible(u, work_prec) {
+        // |u| < 2^-(work_prec+3):
+        //   sin(u) = u − u³/6,  with 0 < |u³/6| < |u|·2^-(2·work_prec)
+        //   cos(u) = 1 − u²/2,  with 0 < u²/2   < 2^-(2·work_prec+1)
+        // Both tails sit strictly inside the open interval (0, ½ ULP), so any
+        // representative from that interval rounds identically in every mode.
+        // We use |u|·2^-(work_prec+4) and 2^-(work_prec+4) respectively, which
+        // keeps the arithmetic bounded instead of lifting `u` to an exact
+        // rational with a 2^|exponent|-bit denominator.
+        // Placing the tail requires lowering `u`'s magnitude by `work_prec + 4`
+        // bits. When `u` already sits that close to `BigFloat::EMIN` the tail
+        // is not representable at all: `BigFloat::from_parts` would *saturate*
+        // it back up to `2^EMIN`, i.e. to something comparable with `u`, and
+        // the subtraction would cancel `u` down to zero — a wrong result, not
+        // merely an imprecise one. In that (astronomically underflowed) corner
+        // just return `u`, which is `sin(u)` correctly rounded to nearest,
+        // since the true tail is below every representable magnitude.
+        let tail_ilogb = u
+            .ilogb()
+            .map(|l| i128::from(l) - i128::from(work_prec) - 4)
+            .unwrap_or(i128::MIN);
+        let sin_val = if tail_ilogb < i128::from(BigFloat::EMIN) {
+            u.clone().with_precision(work_prec, mode)
+        } else {
+            // In range, so the subtraction is exact-by-construction: the tail
+            // is `|u|·2^-(work_prec+4)`, built by lowering `u`'s exponent.
+            let tail_exp = u
+                .exponent()
+                .saturating_sub(i64::from(work_prec).saturating_add(4));
+            let sin_tail =
+                BigFloat::from_parts(u.sign(), u.mantissa().clone(), tail_exp, work_prec, mode);
+            u.clone()
+                .with_precision(work_prec, mode)
+                .sub_ref_with_mode(&sin_tail, mode)
+        };
+        let cos_tail = BigFloat::from_parts(
+            Sign::Positive,
+            BigUint::one(),
+            -(i64::from(work_prec).saturating_add(4)),
+            work_prec,
+            mode,
+        );
+        let cos_val = BigFloat::from_i64(1, work_prec, mode).sub_ref_with_mode(&cos_tail, mode);
+        return Ok((sin_val, cos_val));
+    }
+    let (p, q) = split_arg(u, max_split_shift(u, work_prec))?;
     let p2 = &p * &p;
     let q2 = &q * &q;
 

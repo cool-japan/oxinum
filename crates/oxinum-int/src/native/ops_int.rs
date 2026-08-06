@@ -68,20 +68,30 @@ fn mul_signed(sa: Sign, a: &BigUint, sb: Sign, b: &BigUint) -> BigInt {
     BigInt::from_parts(xor_sign(sa, sb), a * b)
 }
 
-/// Division core (truncation toward zero). Returns `(quotient, remainder)`.
-/// Panics if `b` is zero.
-fn divrem_signed(sa: Sign, a: &BigUint, sb: Sign, b: &BigUint) -> (BigInt, BigInt) {
-    if b.is_zero() {
-        panic!("BigInt: division by zero");
-    }
-    let (q_mag, r_mag) = super::div::divrem(a, b);
+/// Fallible division core (truncation toward zero). Returns `(quotient,
+/// remainder)`, or `None` when `b` is zero.
+fn checked_divrem_signed(sa: Sign, a: &BigUint, sb: Sign, b: &BigUint) -> Option<(BigInt, BigInt)> {
+    let (q_mag, r_mag) = super::div::checked_divrem(a, b)?;
     let q_sign = xor_sign(sa, sb);
     // Remainder sign = sign of dividend when remainder is non-zero.
     let r_sign = sa;
-    (
+    Some((
         BigInt::from_parts(q_sign, q_mag),
         BigInt::from_parts(r_sign, r_mag),
-    )
+    ))
+}
+
+/// Division core (truncation toward zero). Returns `(quotient, remainder)`.
+///
+/// # Panics
+///
+/// Panics if `b` is zero. Use [`checked_divrem_signed`] for a non-panicking
+/// variant.
+fn divrem_signed(sa: Sign, a: &BigUint, sb: Sign, b: &BigUint) -> (BigInt, BigInt) {
+    match checked_divrem_signed(sa, a, sb, b) {
+        Some(qr) => qr,
+        None => panic!("BigInt: division by zero"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +277,13 @@ impl MulAssign<BigInt> for BigInt {
 
 impl Div<&BigInt> for &BigInt {
     type Output = BigInt;
+
+    /// Truncating division, matching Rust's primitive `/`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rhs` is zero, exactly like `i64 / 0`. Use
+    /// [`checked_divrem_int`] for a non-panicking variant.
     #[inline]
     fn div(self, rhs: &BigInt) -> BigInt {
         divrem_signed(self.sign(), self.magnitude(), rhs.sign(), rhs.magnitude()).0
@@ -317,6 +334,14 @@ impl DivAssign<BigInt> for BigInt {
 
 impl Rem<&BigInt> for &BigInt {
     type Output = BigInt;
+
+    /// Remainder taking the sign of the dividend, matching Rust's primitive
+    /// `%`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rhs` is zero, exactly like `i64 % 0`. Use
+    /// [`checked_divrem_int`] for a non-panicking variant.
     #[inline]
     fn rem(self, rhs: &BigInt) -> BigInt {
         divrem_signed(self.sign(), self.magnitude(), rhs.sign(), rhs.magnitude()).1
@@ -371,7 +396,8 @@ impl RemAssign<BigInt> for BigInt {
 ///
 /// # Panics
 ///
-/// Panics if `b` is zero.
+/// Panics if `b` is zero. Use [`checked_divrem_int`] for a non-panicking
+/// variant.
 ///
 /// # Examples
 ///
@@ -383,6 +409,23 @@ impl RemAssign<BigInt> for BigInt {
 /// ```
 pub fn divrem_int(a: &BigInt, b: &BigInt) -> (BigInt, BigInt) {
     divrem_signed(a.sign(), a.magnitude(), b.sign(), b.magnitude())
+}
+
+/// Divide-with-remainder for signed `BigInt`, returning `None` on a zero
+/// divisor instead of panicking.
+///
+/// # Examples
+///
+/// ```
+/// use oxinum_int::native::{checked_divrem_int, BigInt};
+/// assert!(checked_divrem_int(&BigInt::from(10i64), &BigInt::zero()).is_none());
+/// let (q, r) = checked_divrem_int(&BigInt::from(-17i64), &BigInt::from(5i64))
+///     .expect("nonzero divisor");
+/// assert_eq!(q, BigInt::from(-3i64));
+/// assert_eq!(r, BigInt::from(-2i64));
+/// ```
+pub fn checked_divrem_int(a: &BigInt, b: &BigInt) -> Option<(BigInt, BigInt)> {
+    checked_divrem_signed(a.sign(), a.magnitude(), b.sign(), b.magnitude())
 }
 
 #[cfg(test)]

@@ -46,8 +46,9 @@ mod num_traits_impl;
 #[cfg(feature = "serde")]
 mod serde_impl;
 
-pub use convert::{float_to_rational, rational_to_float};
+pub use convert::{float_to_rational, rational_to_float, try_float_to_rational};
 pub use rational::BigRational;
+pub use rational_ops::{checked_div, checked_rem};
 
 #[cfg(feature = "num-traits")]
 pub use num_traits_impl::ParseBigRationalError;

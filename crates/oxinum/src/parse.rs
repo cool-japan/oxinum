@@ -60,6 +60,16 @@ pub fn parse(s: &str) -> OxiNumResult<ParsedNumber> {
     if trimmed.contains('/') {
         let r = RBig::from_str(trimmed)
             .map_err(|e| OxiNumError::Parse(format!("invalid rational '{trimmed}': {e}").into()))?;
+        // `RBig::from_str` does not itself reject an explicit zero
+        // denominator (e.g. `"1/0"` parses successfully into a
+        // mathematically-invalid `1/0` value upstream); guard against that
+        // here so callers never receive a malformed rational that would
+        // later panic on arithmetic (e.g. `.to_f64()`).
+        if r.denominator().is_zero() {
+            return Err(OxiNumError::Parse(
+                format!("invalid rational '{trimmed}': zero denominator").into(),
+            ));
+        }
         return Ok(ParsedNumber::Rational(r));
     }
 

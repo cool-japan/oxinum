@@ -380,7 +380,10 @@ fn strong_lucas_probable_prime(n: &BigUint, p: i64, q: i64) -> bool {
         if rem.is_zero() {
             BigUint::zero()
         } else {
-            n.checked_sub(&rem).unwrap_or_else(BigUint::zero)
+            // `rem` is the remainder of `divrem(bq, n)`, so `rem < n` always;
+            // combined with the `rem.is_zero()` check above, `0 < rem < n`.
+            n.checked_sub(&rem)
+                .expect("q_reduced invariant: rem < n (remainder of division by n)")
         }
     };
 
@@ -414,11 +417,18 @@ fn strong_lucas_probable_prime(n: &BigUint, p: i64, q: i64) -> bool {
 
         // Subtraction mod n
         v_r = if v_sq >= two_qk {
-            v_sq.checked_sub(&two_qk).unwrap_or_else(BigUint::zero)
+            v_sq.checked_sub(&two_qk).expect(
+                "Lucas doubling invariant: v_sq >= two_qk in this branch ensures non-negative \
+                 subtraction",
+            )
         } else {
-            // v_sq < two_qk: result = (v_sq + n - two_qk)
+            // v_sq < two_qk: result = (v_sq + n - two_qk). Both v_sq and
+            // two_qk are `mod_mul` results, hence in [0, n); two_qk < n <=
+            // v_sq + n, so the subtraction below never underflows.
             let sum = BigUint::add_ref(&v_sq, n);
-            sum.checked_sub(&two_qk).unwrap_or_else(BigUint::zero)
+            sum.checked_sub(&two_qk).expect(
+                "Lucas doubling invariant: two_qk < n <= v_sq + n ensures non-negative subtraction",
+            )
         };
 
         // Q^{2k} = (Q^k)^2 (mod n)

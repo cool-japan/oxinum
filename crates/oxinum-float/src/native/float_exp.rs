@@ -84,6 +84,14 @@ impl BigFloat {
 
         // Construct x_reduced = self with exponent decreased by k.
         // This is exact: value = mantissa * 2^(exponent - k)
+        // `from_parts` (saturating), not `try_from_parts`: the reduction lowers
+        // the exponent by `k`, so an argument already sitting near `EMIN` would
+        // formally underflow. Saturating is the *correct* answer there rather
+        // than a fallback — both `2^EMIN / 2^k` and its clamp are far below the
+        // working-precision ULP, so `exp` of either is 1 to the last bit (see
+        // `bs_transcendental::arg_is_negligible`, which the series path applies
+        // next). Refusing such an argument would be a regression: `exp(tiny)`
+        // is perfectly well defined.
         let x_reduced = if self.is_zero() {
             BigFloat::zero(work_prec)
         } else {

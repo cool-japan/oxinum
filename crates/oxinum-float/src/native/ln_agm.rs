@@ -128,13 +128,16 @@ impl BigFloat {
         // Adjust exponent directly: s = BigFloat { same mantissa, exp + shift_k }.
         let s = {
             let new_exp = self.exponent.saturating_add(shift_k);
-            BigFloat::from_parts(
+            // `try_from_parts`: `shift_k` is chosen so that
+            // `log2(s) ≈ work_prec/2`, i.e. `s` lands near 1 regardless of how
+            // extreme `self` is, so the range check cannot fire here.
+            BigFloat::try_from_parts(
                 Sign::Positive,
                 self.mantissa.clone(),
                 new_exp,
                 work_prec,
                 mode,
-            )
+            )?
         };
 
         // --- Compute ln(s) via the AGM formula ---
@@ -216,13 +219,15 @@ fn agm_iterate(
         // We compute a + b first, then halve the result.
         let sum = a.add_ref_with_mode(&b, mode);
         // Halve: adjust exponent by -1 (exact, no rounding).
-        let a_new = BigFloat::from_parts(
+        // `try_from_parts`: the AGM operates on values near 1 (the caller
+        // rescales `s` first), so halving cannot leave the exponent range.
+        let a_new = BigFloat::try_from_parts(
             sum.sign(),
             sum.mantissa().clone(),
             sum.exponent().saturating_sub(1),
             work_prec,
             mode,
-        );
+        )?;
 
         // b_new = sqrt(a * b)
         let product = a.mul_ref_with_mode(&b, mode);

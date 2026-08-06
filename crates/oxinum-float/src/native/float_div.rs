@@ -26,7 +26,7 @@
 use core::ops::{Div, DivAssign, Rem, RemAssign};
 
 use oxinum_core::{OxiNumError, OxiNumResult, Sign};
-use oxinum_int::native::divrem;
+use oxinum_int::native::{divrem, BigUint};
 
 use super::float::{BigFloat, RoundingMode};
 use super::nonfinite::{nonfinite_binop, nonfinite_propagate, BinOp};
@@ -77,9 +77,23 @@ impl BigFloat {
         } else {
             Sign::Negative
         };
-        // Shift m_a left by `target_prec + guard` bits, then floor-divide
-        // by m_b. The quotient carries enough bits for from_parts to round
-        // back to `target_prec` correctly.
+        // Shift m_a left by `target_prec + guard` bits (plus however many bits
+        // m_b is wider than m_a), then floor-divide by m_b. The quotient
+        // carries enough bits for from_parts to round back to `target_prec`
+        // correctly.
+        //
+        // WHY THE `bits_b - bits_a` TERM. `floor((m_a << s) / m_b)` has
+        // `bits_a + s - bits_b` or one more bits. Sizing `s` against the
+        // *target* alone is only sound while the operands are equally wide:
+        // with `p_b` much larger than `p_a` — e.g. `1` at precision 8 divided
+        // by `3` at precision 53 — the quotient lands *below* `target_prec`,
+        // `round_to_precision_in_place` takes its zero-pad branch instead of
+        // rounding, and the result carries only `bits_a + s - bits_b` correct
+        // bits with the forced sticky bit (below) frozen into the value rather
+        // than consumed by a rounding pass. Widening the shift by
+        // `bits_b - bits_a` restores `quotient_bits >= target_prec + guard`
+        // for every operand pair, which is also the precondition the
+        // round/sticky split below relies on.
         //
         // CORRECTLY-ROUNDED DIVISION: we must also carry the division remainder
         // into the sticky bit. Without this, if the low guard bits of the
@@ -88,7 +102,10 @@ impl BigFloat {
         // (off by 1 ULP). Setting bit 0 of the quotient when remainder≠0
         // is safe because DIV_GUARD_BITS >= 2, so bit 0 is strictly below the
         // round bit and only affects the sticky bits.
-        let shift_bits = (target_prec + DIV_GUARD_BITS) as u64;
+        let bits_a = self.mantissa.bit_length();
+        let bits_b = other.mantissa.bit_length();
+        let shift_bits = (u64::from(target_prec) + u64::from(DIV_GUARD_BITS))
+            .saturating_add(bits_b.saturating_sub(bits_a));
         let scaled = self.mantissa.shl_bits(shift_bits);
         let (mut quotient, remainder) = divrem(&scaled, &other.mantissa);
         if !remainder.is_zero() {
@@ -104,6 +121,14 @@ impl BigFloat {
             .saturating_sub(other.exponent)
             .saturating_sub(shift_bits as i64);
         // Land at canonical form (normalize + round to target_prec).
+        // `from_parts` (saturating), not `try_from_parts`: the `Div` operators
+        // route through `div_ieee`, which expects `div_ref` to fail only with
+        // `DivByZero`, and this function's documented `# Errors` contract is
+        // exactly that one variant. A quotient whose magnitude leaves
+        // `[EMIN, EMAX]` — only reachable when the operands straddle nearly the
+        // whole range, e.g. `2^EMAX / 2^EMIN` — therefore saturates as
+        // documented on `BigFloat::from_parts` instead of introducing a new
+        // error variant into a stable signature.
         Ok(BigFloat::from_parts(
             out_sign,
             quotient,
@@ -187,6 +212,40 @@ impl DivAssign<BigFloat> for BigFloat {
 // NaN propagates.
 // ---------------------------------------------------------------------------
 
+/// Compute `2^exp mod modulus` by square-and-multiply.
+///
+/// Every intermediate is reduced modulo `modulus`, so the peak allocation is
+/// twice `modulus`'s width regardless of how large `exp` is. This is what lets
+/// [`rem_core`] handle an arbitrary exponent gap without materializing the
+/// `exp`-bit shift that a naive alignment would need.
+///
+/// `modulus` must be non-zero (the callers check `b.is_zero()` first).
+fn pow2_mod(exp: u128, modulus: &BigUint) -> BigUint {
+    if modulus.is_one() {
+        // Everything is 0 mod 1.
+        return BigUint::zero();
+    }
+    let two = BigUint::from_u64(2);
+    let mut base = {
+        let (_q, r) = divrem(&two, modulus);
+        r
+    };
+    let mut result = BigUint::one();
+    let mut remaining = exp;
+    while remaining > 0 {
+        if remaining & 1 == 1 {
+            let (_q, r) = divrem(&(&result * &base), modulus);
+            result = r;
+        }
+        remaining >>= 1;
+        if remaining > 0 {
+            let (_q, r) = divrem(&(&base * &base), modulus);
+            base = r;
+        }
+    }
+    result
+}
+
 fn rem_core(a: &BigFloat, b: &BigFloat) -> BigFloat {
     // IEEE 754 non-finite table for remainder.
     if a.is_nan() || b.is_nan() || a.is_infinite() || b.is_zero() {
@@ -196,42 +255,83 @@ fn rem_core(a: &BigFloat, b: &BigFloat) -> BigFloat {
     if b.is_infinite() {
         return a.clone();
     }
+    let prec = a.precision.max(b.precision);
     // Both finite, b nonzero.
     if a.is_zero() {
-        return BigFloat::zero(a.precision.max(b.precision));
+        return BigFloat::zero(prec);
     }
-    // quotient = a / b  (exact enough at high precision)
-    let prec = a.precision.max(b.precision);
-    let q = div_ieee(a, b);
-    // Truncate toward zero: drop the fractional part.
-    let q_trunc = q.trunc_to_integer(prec, RoundingMode::ToZero);
-    // remainder = a - trunc(a/b) * b
-    a.clone() - q_trunc * b.clone()
-}
-
-impl BigFloat {
-    /// Truncate mantissa to an integer value (discard bits below the binary
-    /// point). The result has the same precision as `self` rounded to `prec`.
-    fn trunc_to_integer(&self, prec: u32, mode: RoundingMode) -> Self {
-        if self.is_zero() {
-            return BigFloat::zero(prec);
+    // Truncated IEEE remainder: r = a - trunc(a/b) * b, with |r| < |b| and
+    // sign(r) == sign(a). The integer quotient must be computed at FULL
+    // precision: rounding a/b to `prec` bits first (as an earlier version did)
+    // corrupts the integer part whenever it needs more than `prec` bits, which
+    // leaves a remainder outside [0, |b|). Working directly on the mantissas
+    // keeps the remainder exact.
+    //
+    // With a = m_a * 2^e_a and b = m_b * 2^e_b, let d = e_a - e_b:
+    //   d >= 0 : numerator = m_a << d,  denom = m_b,          rem_exp = e_b
+    //   d <  0 : numerator = m_a,       denom = m_b << (-d),  rem_exp = e_a
+    // Then floor(numerator / denom) == trunc(|a/b|), and the division remainder
+    // r satisfies  |a| - trunc(|a/b|) * |b| == r * 2^min(e_a, e_b), with
+    // 0 <= r < denom, so the returned value lies in [0, |b|). The `i128`
+    // subtraction avoids overflow when the exponents straddle the i64 range.
+    //
+    // UNBOUNDED-ALLOCATION GUARD. Materializing `m_a << d` costs memory linear
+    // in `d`, and `d` is driven by the operands' exponents, which are free i64
+    // values (`BigFloat::from_parts` imposes no EMAX, and `from_hex_float`
+    // parses an arbitrary `p` exponent straight out of an untrusted string).
+    // A 2^40 exponent gap would request a ~137 GB intermediate and abort the
+    // process. The remainder itself is always bounded (`|r| < |b|`), so the
+    // huge intermediate is entirely avoidable:
+    //
+    //   d >= 0 : r = (m_a << d) mod m_b = ((m_a mod m_b) · (2^d mod m_b)) mod m_b
+    //            — `pow2_mod` evaluates `2^d mod m_b` by square-and-multiply,
+    //            so no intermediate ever exceeds `m_b`'s width.
+    //   d <  0 : once `-d >= bit_length(m_a)` the denominator `m_b << (-d)` has
+    //            strictly more bits than the numerator `m_a`, hence the quotient
+    //            is 0 and the remainder is `m_a` itself — no shift needed.
+    //
+    // The direct shift is kept for the common case (it is one division instead
+    // of ~64 modular squarings) and is bounded by the operand mantissa widths.
+    let d: i128 = a.exponent as i128 - b.exponent as i128;
+    let direct_shift_cap: i128 =
+        a.mantissa.bit_length() as i128 + b.mantissa.bit_length() as i128 + 64;
+    let r = if d >= 0 {
+        if d <= direct_shift_cap {
+            let numerator = a.mantissa.shl_bits(d as u64);
+            let (_quotient, r) = divrem(&numerator, &b.mantissa);
+            r
+        } else {
+            // Bounded modular route: every intermediate stays below `m_b`.
+            let reduced_a = {
+                let (_q, r) = divrem(&a.mantissa, &b.mantissa);
+                r
+            };
+            let pow = pow2_mod(d as u128, &b.mantissa);
+            let (_q, r) = divrem(&(&reduced_a * &pow), &b.mantissa);
+            r
         }
-        // The value is  m * 2^exp  where m is the stored mantissa.
-        // If exp >= 0 the number is already an integer.
-        if self.exponent >= 0 {
-            return self.clone().with_precision(prec, mode);
+    } else {
+        let shift = (-d) as u128;
+        if shift >= a.mantissa.bit_length() as u128 {
+            // denom > numerator ⇒ trunc(a/b) == 0 ⇒ remainder == |a|.
+            a.mantissa.clone()
+        } else {
+            let denom = b.mantissa.shl_bits(shift as u64);
+            let (_quotient, r) = divrem(&a.mantissa, &denom);
+            r
         }
-        // exponent < 0: the fractional part occupies |exp| bits of the mantissa.
-        let frac_bits = (-self.exponent) as u64;
-        let mant_bits = self.mantissa.bit_length();
-        if frac_bits >= mant_bits {
-            // Entirely fractional — truncates to zero.
-            return BigFloat::zero(prec);
-        }
-        // Drop the low `frac_bits` bits of the mantissa and set exponent = 0.
-        let int_mantissa = self.mantissa.shr_bits(frac_bits);
-        BigFloat::from_parts(self.sign, int_mantissa, 0, prec, mode)
+    };
+    let rem_exp = if d >= 0 { b.exponent } else { a.exponent };
+    if r.is_zero() {
+        return BigFloat::zero(prec);
     }
+    // r * 2^rem_exp is exact and strictly less than |b|; carry the dividend's
+    // sign per the IEEE truncated-remainder rule.
+    // `from_parts` is used unconditionally here — `%` is a total operator — and
+    // its saturation is unreachable: `|r * 2^rem_exp| < |b|` and
+    // `rem_exp >= min(e_a, e_b)`, so the remainder's magnitude is bracketed by
+    // the operands', both of which are already inside `[EMIN, EMAX]`.
+    BigFloat::from_parts(a.sign, r, rem_exp, prec, RoundingMode::ToZero)
 }
 
 impl Rem<&BigFloat> for &BigFloat {

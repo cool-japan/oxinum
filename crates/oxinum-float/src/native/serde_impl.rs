@@ -15,7 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use oxinum_core::Sign;
 use oxinum_int::native::BigUint;
 
-use super::float::{BigFloat, FloatClass};
+use super::float::{BigFloat, FloatClass, RoundingMode};
 
 // ---------------------------------------------------------------------------
 // Sign bool helper (mirrors `oxinum-int` sign_serde)
@@ -122,13 +122,23 @@ impl TryFrom<BigFloatRepr> for BigFloat {
                             r.precision
                         ));
                     }
-                    Ok(BigFloat {
-                        class: FloatClass::Finite,
-                        sign: r.sign,
-                        mantissa: r.mantissa,
-                        exponent: r.exponent,
-                        precision: r.precision,
-                    })
+                    // Invariant 4: the binary magnitude must lie inside
+                    // `[EMIN, EMAX]`. Deserialization is an untrusted-input
+                    // boundary exactly like `from_hex_float`, so it takes the
+                    // *rejecting* constructor: a record carrying
+                    // `exponent: i64::MAX` must not become a value that drives
+                    // an exponent-sized allocation downstream. `try_from_parts`
+                    // is representation-preserving here — the mantissa has
+                    // already been checked to be exactly `precision` bits, so
+                    // its normalization is the identity.
+                    BigFloat::try_from_parts(
+                        r.sign,
+                        r.mantissa,
+                        r.exponent,
+                        r.precision,
+                        RoundingMode::HalfEven,
+                    )
+                    .map_err(|e| e.to_string())
                 }
             }
         }

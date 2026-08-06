@@ -324,7 +324,11 @@ impl Shr<u64> for BigInt {
         if self.is_negative() {
             let m = self.magnitude().clone();
             // (m - 1) >> k; if k >= bit_length(m - 1) the result is 0.
-            let m_minus_one = m.checked_sub(&BigUint::one()).unwrap_or_else(BigUint::zero);
+            // `is_negative()` is defined as `sign == Negative && !mag.is_zero()`,
+            // so `m` is non-zero here, i.e. `m >= 1`.
+            let m_minus_one = m
+                .checked_sub(&BigUint::one())
+                .expect("Shr invariant: self.is_negative() ensures magnitude >= 1");
             let shifted = m_minus_one.shr_bits(k);
             // Result = -(shifted + 1)
             let mag = &shifted + &BigUint::one();
